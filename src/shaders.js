@@ -448,9 +448,9 @@ export function createShaderSystem(simBus = SimBus) {
         const renderPass = new RenderPass(scene, camera);
         composer.addPass(renderPass);
 
-        // Crisp selective bloom: high threshold preserves painted panels/Armco/road markings while blooming true HDR emitters
+        // Crisp selective bloom at HALF resolution (cuts 11-pass bloom fillrate by 75% with identical soft glow!)
         const bloomPass = new UnrealBloomPass(
-            new THREE.Vector2(width, height),
+            new THREE.Vector2(Math.max(1, Math.round(width * 0.5)), Math.max(1, Math.round(height * 0.5))),
             0.16,
             0.32,
             1.68
@@ -484,14 +484,36 @@ export function createShaderSystem(simBus = SimBus) {
         let postMode = 'full';
 
         function setQuality(presetOrMode) {
-            const rawMode = (typeof presetOrMode === 'string')
-                ? presetOrMode
-                : (presetOrMode && presetOrMode.postMode) || 'full';
-            postMode = (rawMode === 'direct' || rawMode === 'lite') ? rawMode : 'full';
-            bloomPass.enabled = (postMode === 'full');
-            speedPass.enabled = (postMode !== 'direct');
-            if (smaaPass) {
-                smaaPass.enabled = (postMode === 'full');
+            if (typeof presetOrMode === 'string') {
+                const rawMode = presetOrMode;
+                postMode = (rawMode === 'direct' || rawMode === 'lite') ? rawMode : 'full';
+                bloomPass.enabled = (postMode === 'full');
+                speedPass.enabled = (postMode !== 'direct');
+                if (smaaPass) smaaPass.enabled = (postMode === 'full');
+                return;
+            }
+            const cfg = presetOrMode && typeof presetOrMode === 'object' ? presetOrMode : {};
+            const hasGranular = ('bloom' in cfg) || ('smaa' in cfg) || ('speedFx' in cfg);
+            if (hasGranular) {
+                const useBloom = Boolean(cfg.bloom);
+                const useSmaa = Boolean(cfg.smaa);
+                const useSpeed = Boolean(cfg.speedFx);
+                bloomPass.enabled = useBloom;
+                speedPass.enabled = useSpeed;
+                if (smaaPass) smaaPass.enabled = useSmaa;
+                if (!useBloom && !useSmaa && !useSpeed) {
+                    postMode = 'direct';
+                } else if (!useBloom && !useSmaa) {
+                    postMode = 'lite';
+                } else {
+                    postMode = 'full';
+                }
+            } else {
+                const rawMode = cfg.postMode || 'full';
+                postMode = (rawMode === 'direct' || rawMode === 'lite') ? rawMode : 'full';
+                bloomPass.enabled = (postMode === 'full');
+                speedPass.enabled = (postMode !== 'direct');
+                if (smaaPass) smaaPass.enabled = (postMode === 'full');
             }
         }
 
@@ -530,6 +552,9 @@ export function createShaderSystem(simBus = SimBus) {
             const pr = Math.max(0.5, renderer.getPixelRatio() || 1);
             composer.setPixelRatio(pr);
             composer.setSize(nw, nh);
+            if (bloomPass && typeof bloomPass.setSize === 'function') {
+                bloomPass.setSize(Math.max(1, Math.round(nw * pr * 0.5)), Math.max(1, Math.round(nh * pr * 0.5)));
+            }
             if (smaaPass && typeof smaaPass.setSize === 'function') {
                 smaaPass.setSize(Math.max(1, Math.round(nw * pr)), Math.max(1, Math.round(nh * pr)));
             }

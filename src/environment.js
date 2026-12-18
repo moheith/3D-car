@@ -16,6 +16,7 @@ import { Sky } from '../lib/addons/objects/Sky.js';
 import { GLTFLoader } from '../lib/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from '../lib/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from '../lib/addons/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from '../lib/addons/utils/BufferGeometryUtils.js';
 import { EZTree } from '../lib/ez-tree.js';
 import {
     CIRCUIT_CONSTANTS,
@@ -1432,8 +1433,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.set(2048, 2048);
     sunLight.shadow.camera.near = 5;
-    sunLight.shadow.camera.far = 260;
-    const shadowHalf = 36;
+    sunLight.shadow.camera.far = 220;
+    const shadowHalf = 26;
     sunLight.shadow.camera.left = -shadowHalf;
     sunLight.shadow.camera.right = shadowHalf;
     sunLight.shadow.camera.top = shadowHalf;
@@ -1676,20 +1677,37 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     pitLineMesh.receiveShadow = true;
     envGroup.add(pitLineMesh);
 
-    // 6 Painted Pit Stop Service Boxes along X = +14.2m
+    // 6 Painted Pit Stop Service Boxes along X = +14.2m (batched into 1 InstancedMesh — saves 17 draw calls!)
     const pitBoxLineMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
-    for (let b = 0; b < 6; b++) {
-        const bz = 14 - b * 20;
-        const bar1 = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.16), pitBoxLineMat);
-        bar1.rotation.x = -Math.PI / 2;
-        bar1.position.set(14.0, 0.009, bz - 2.6);
-        const bar2 = bar1.clone();
-        bar2.position.z = bz + 2.6;
-        const barSide = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 5.36), pitBoxLineMat);
-        barSide.rotation.x = -Math.PI / 2;
-        barSide.position.set(12.7, 0.009, bz);
-        envGroup.add(bar1, bar2, barSide);
+    const pitBoxUnitGeo = new THREE.PlaneGeometry(1.0, 1.0);
+    pitBoxUnitGeo.rotateX(-Math.PI / 2);
+    const pitBoxBarsInst = new THREE.InstancedMesh(pitBoxUnitGeo, pitBoxLineMat, 18);
+    pitBoxBarsInst.name = 'pitStopBoxLines';
+    {
+        const pMat = new THREE.Matrix4();
+        const pPos = new THREE.Vector3();
+        const pQuat = new THREE.Quaternion();
+        const pScale = new THREE.Vector3();
+        let bi = 0;
+        for (let b = 0; b < 6; b++) {
+            const bz = 14 - b * 20;
+            pPos.set(14.0, 0.009, bz - 2.6);
+            pScale.set(2.6, 1.0, 0.16);
+            pMat.compose(pPos, pQuat, pScale);
+            pitBoxBarsInst.setMatrixAt(bi++, pMat);
+
+            pPos.set(14.0, 0.009, bz + 2.6);
+            pMat.compose(pPos, pQuat, pScale);
+            pitBoxBarsInst.setMatrixAt(bi++, pMat);
+
+            pPos.set(12.7, 0.009, bz);
+            pScale.set(0.16, 1.0, 5.36);
+            pMat.compose(pPos, pQuat, pScale);
+            pitBoxBarsInst.setMatrixAt(bi++, pMat);
+        }
+        pitBoxBarsInst.instanceMatrix.needsUpdate = true;
     }
+    envGroup.add(pitBoxBarsInst);
 
     // 3D Beveled Left & Right FIA Kerbs (BOTH guaranteed upward +Y normals!)
     const kerbDiff = loadTextureSafe(texLoader, GENERATED_TEXTURES.kerb.diff, { srgb: true, wrapRepeat: true, anisotropy: maxAniso });
@@ -2241,7 +2259,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
         const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, floodPositions.length);
         mastInst.name = 'floodlightMasts';
-        mastInst.castShadow = true;
+        mastInst.castShadow = false;
         const headInst = new THREE.InstancedMesh(headGeo, floodHeadMat, floodPositions.length);
         headInst.name = 'floodlightHeads';
         const poolInst = new THREE.InstancedMesh(poolGeo, floodPoolMat, floodPositions.length);
@@ -2337,14 +2355,10 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             const bz = s.position.z + s.binormal.z * dOff;
             const by = getTerrainHeight(bx, bz);
 
-            const boardGroup = new THREE.Group();
-            boardGroup.name = `brakeBoard_${meters}m`;
-            boardGroup.position.set(bx, by, bz);
             _boardLookVec.set(-s.tangent.x, 0, -s.tangent.z).normalize();
-            boardGroup.quaternion.setFromUnitVectors(Z_AXIS, _boardLookVec);
-            envGroup.add(boardGroup);
-
-            _groupMat.compose(boardGroup.position, boardGroup.quaternion, _dummyScale);
+            _dummyPos.set(bx, by, bz);
+            _dummyQuat.setFromUnitVectors(Z_AXIS, _boardLookVec);
+            _groupMat.compose(_dummyPos, _dummyQuat, _dummyScale);
 
             _localObjMat.makeTranslation(-0.38, 0.575, 0);
             brakePostMats.push(new THREE.Matrix4().multiplyMatrices(_groupMat, _localObjMat));
@@ -2364,7 +2378,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         const mats = brakePanelMats[meters];
         const pInst = new THREE.InstancedMesh(boardPlaneGeo, brakeBoardMaterials[meters], mats.length);
         pInst.name = `brakePanels_${meters}m`;
-        pInst.castShadow = true;
+        pInst.castShadow = false;
         for (let i = 0; i < mats.length; i++) pInst.setMatrixAt(i, mats[i]);
         pInst.instanceMatrix.needsUpdate = true;
         envGroup.add(pInst);
@@ -2399,14 +2413,13 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         if (sx > -40 && sx < 32 && sz > -182 && sz < 82) continue;
         const sy = getTerrainHeight(sx, sz);
 
-        const sbGroup = new THREE.Group();
-        sbGroup.name = `sponsorBoard_${sponsorCount}`;
         sponsorCount++;
-        sbGroup.position.set(sx, sy, sz);
-        sbGroup.lookAt(s.position.x - s.tangent.x * 16.0, sy, s.position.z - s.tangent.z * 16.0);
-        envGroup.add(sbGroup);
-
-        _groupMat.compose(sbGroup.position, sbGroup.quaternion, _dummyScale);
+        _dummyPos.set(sx, sy, sz);
+        _boardLookVec.set(s.position.x - s.tangent.x * 16.0 - sx, 0, s.position.z - s.tangent.z * 16.0 - sz);
+        if (_boardLookVec.lengthSq() > 1e-6) _boardLookVec.normalize();
+        else _boardLookVec.set(0, 0, 1);
+        _dummyQuat.setFromUnitVectors(Z_AXIS, _boardLookVec);
+        _groupMat.compose(_dummyPos, _dummyQuat, _dummyScale);
         _localObjMat.makeTranslation(-2.3, 0.675, 0);
         sponsorPostMats.push(new THREE.Matrix4().multiplyMatrices(_groupMat, _localObjMat));
         _localObjMat.makeTranslation(2.3, 0.675, 0);
@@ -2425,7 +2438,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             if (mats.length === 0) continue;
             const sbInst = new THREE.InstancedMesh(sponsorBoardGeo, sponsorMaterials[m], mats.length);
             sbInst.name = `sponsorPanels_${m}`;
-            sbInst.castShadow = true;
+            sbInst.castShadow = false;
             sbInst.receiveShadow = true;
             for (let i = 0; i < mats.length; i++) sbInst.setMatrixAt(i, mats[i]);
             sbInst.instanceMatrix.needsUpdate = true;
@@ -2915,12 +2928,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         else standingPhonePlacements.push(rec);
     }
 
-    // Waving Overhead Grandstand Flags + 18 Handheld Cheering Pennants
+    // Waving Overhead Grandstand Flags + 18 Handheld Cheering Pennants (batched into 1 shared InstancedMesh!)
     const grandstandFlags = [];
-    const flagGeo = new THREE.PlaneGeometry(1.6, 1.0, 6, 1);
-    flagGeo.translate(0.8, 0, 0);
-    const handFlagGeo = new THREE.PlaneGeometry(0.55, 0.36, 3, 1);
-    handFlagGeo.translate(0.275, 0, 0);
     const flagColors = [0xdc2626, 0xfacc15, 0x16a34a, 0x2563eb, 0xf8fafc];
     const standFlagPolesInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.04, 0.04, 3.2, 6), standSteelMat, 6);
     const handFlagPolesInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.014, 0.014, 1.35, 5), standSteelMat, 18);
@@ -2932,13 +2941,16 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
         standFlagPolesInst.setMatrixAt(f, _dummyMat);
 
-        const flagMesh = new THREE.Mesh(
-            flagGeo,
-            new THREE.MeshStandardMaterial({ color: flagColors[f % flagColors.length], side: THREE.DoubleSide, roughness: 0.65 })
-        );
-        flagMesh.position.set(-19.8, 12.4, fz);
-        standGroup.add(flagMesh);
-        grandstandFlags.push({ mesh: flagMesh, phase: f * 1.15 });
+        grandstandFlags.push({
+            x: -19.8,
+            y: 12.4,
+            z: fz,
+            w: 1.6,
+            h: 1.0,
+            color: flagColors[f % flagColors.length],
+            phase: f * 1.15,
+            baseYaw: 0
+        });
     }
     for (let hf = 0; hf < 18; hf++) {
         const fz = -96.0 + (hf / 17) * 72.0;
@@ -2949,13 +2961,16 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
         handFlagPolesInst.setMatrixAt(hf, _dummyMat);
 
-        const hfMesh = new THREE.Mesh(
-            handFlagGeo,
-            new THREE.MeshStandardMaterial({ color: flagColors[(hf * 2) % flagColors.length], side: THREE.DoubleSide, roughness: 0.62 })
-        );
-        hfMesh.position.set(fx, fy + 0.56, fz);
-        standGroup.add(hfMesh);
-        grandstandFlags.push({ mesh: hfMesh, phase: hf * 0.85 + 0.4 });
+        grandstandFlags.push({
+            x: fx,
+            y: fy + 0.56,
+            z: fz,
+            w: 0.55,
+            h: 0.36,
+            color: flagColors[(hf * 2) % flagColors.length],
+            phase: hf * 0.85 + 0.4,
+            baseYaw: 0
+        });
     }
     standFlagPolesInst.instanceMatrix.needsUpdate = true;
     handFlagPolesInst.instanceMatrix.needsUpdate = true;
@@ -3499,7 +3514,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65, side: THREE.DoubleSide }),
             umbrellaPositions.length
         );
-        umbCanopyInst.castShadow = true;
+        umbCanopyInst.castShadow = false;
         const umbPalette = [0xdc2626, 0xfacc15, 0x2563eb, 0xf8fafc, 0x16a34a];
         const umbCol = new THREE.Color();
         _dummyQuat.identity();
@@ -3524,8 +3539,6 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
     if (tifoFlagSpecs.length > 0) {
         const tifoPoleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.035, 3.6, 6), standSteelMat, tifoFlagSpecs.length);
-        const tifoGeo = new THREE.PlaneGeometry(1.45, 0.92, 5, 1);
-        tifoGeo.translate(0.725, 0, 0);
         const tifoColors = [0xdc2626, 0x16a34a, 0xf8fafc, 0xfacc15];
         _dummyQuat.identity();
         _dummyScale.set(1, 1, 1);
@@ -3535,17 +3548,50 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
             tifoPoleInst.setMatrixAt(ti, _dummyMat);
 
-            const tMesh = new THREE.Mesh(
-                tifoGeo,
-                new THREE.MeshStandardMaterial({ color: tifoColors[ti % tifoColors.length], side: THREE.DoubleSide, roughness: 0.62 })
-            );
-            tMesh.position.set(tf.x, tf.y + 3.05, tf.z);
-            envGroup.add(tMesh);
-            grandstandFlags.push({ mesh: tMesh, phase: ti * 0.95 + 1.4, baseYaw: tf.yaw });
+            grandstandFlags.push({
+                x: tf.x,
+                y: tf.y + 3.05,
+                z: tf.z,
+                w: 1.45,
+                h: 0.92,
+                color: tifoColors[ti % tifoColors.length],
+                phase: ti * 0.95 + 1.4,
+                baseYaw: tf.yaw
+            });
         }
         tifoPoleInst.instanceMatrix.needsUpdate = true;
         envGroup.add(tifoPoleInst);
     }
+
+    // Single InstancedMesh for all 38 waving grandstand, handheld & tifosi flags (cuts 37 draw calls & 37 materials!)
+    const unitFlagGeo = new THREE.PlaneGeometry(1.0, 1.0, 4, 1);
+    unitFlagGeo.translate(0.5, 0, 0);
+    const wavingFlagsMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        side: THREE.DoubleSide,
+        roughness: 0.64
+    });
+    const wavingFlagsInst = new THREE.InstancedMesh(unitFlagGeo, wavingFlagsMat, Math.max(1, grandstandFlags.length));
+    wavingFlagsInst.name = 'wavingFlagsInst';
+    wavingFlagsInst.frustumCulled = false;
+    {
+        const fCol = new THREE.Color();
+        const fEuler = new THREE.Euler();
+        for (let f = 0; f < grandstandFlags.length; f++) {
+            const fl = grandstandFlags[f];
+            fEuler.set(0, fl.baseYaw || 0, 0);
+            _dummyQuat.setFromEuler(fEuler);
+            _dummyPos.set(fl.x, fl.y, fl.z);
+            _dummyScale.set(fl.w, fl.h, 1.0);
+            _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+            wavingFlagsInst.setMatrixAt(f, _dummyMat);
+            fCol.setHex(fl.color);
+            wavingFlagsInst.setColorAt(f, fCol);
+        }
+        wavingFlagsInst.instanceMatrix.needsUpdate = true;
+        if (wavingFlagsInst.instanceColor) wavingFlagsInst.instanceColor.needsUpdate = true;
+    }
+    envGroup.add(wavingFlagsInst);
 
     // Build Final Shared Spectator Persona InstancedMeshes (Zero Per-Frame CPU Matrix Loops!)
     const scalableCrowdMeshes = [];
@@ -3906,7 +3952,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         const absOffset = Math.abs(surfTreeScratch.signedOffset);
         const theta = Math.atan2(tz + 70.0, tx - 95.0);
         const thetaNorm = (theta < 0 ? theta + Math.PI * 2.0 : theta) / (Math.PI * 2.0);
-        const sector = Math.min(7, Math.floor(thetaNorm * 8.0));
+        const sector = Math.min(3, Math.floor(thetaNorm * 4.0));
         const ty = getTerrainHeight(tx, tz);
         const sc = scaleMin + seededRand(seed + 3) * (scaleMax - scaleMin);
         const rec = {
@@ -4053,9 +4099,10 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         }
     ];
 
+    const FOREST_SECTOR_COUNT = 4;
     const scalableForestMeshes = [];
     const treeSectorGroups = [];
-    for (let s = 0; s < 8; s++) {
+    for (let s = 0; s < FOREST_SECTOR_COUNT; s++) {
         const g = new THREE.Group();
         g.name = `forestSector_${s}`;
         treeSectorGroups.push(g);
@@ -4075,7 +4122,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         };
 
         for (const tier of ['hero', 'outer']) {
-            for (let s = 0; s < 8; s++) {
+            for (let s = 0; s < FOREST_SECTOR_COUNT; s++) {
                 const bucket = [];
                 for (let pi = 0; pi < sp.placements.length; pi++) {
                     const rec = sp.placements[pi];
@@ -4163,6 +4210,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     const smokeInst = new THREE.InstancedMesh(smokeGeo, smokeMat, SMOKE_COUNT);
     smokeInst.name = 'smokeParticlePool';
     smokeInst.frustumCulled = false;
+    smokeInst.visible = false;
     envGroup.add(smokeInst);
 
     const sparkState = createParticlePoolState(SPARK_COUNT);
@@ -4177,6 +4225,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     const sparkInst = new THREE.InstancedMesh(sparkGeo, sparkMat, SPARK_COUNT);
     sparkInst.name = 'sparkParticlePool';
     sparkInst.frustumCulled = false;
+    sparkInst.visible = false;
     envGroup.add(sparkInst);
 
     const gravelState = createParticlePoolState(GRAVEL_COUNT);
@@ -4185,6 +4234,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     const gravelInst = new THREE.InstancedMesh(gravelPartGeo, gravelPartMat, GRAVEL_COUNT);
     gravelInst.name = 'gravelParticlePool';
     gravelInst.frustumCulled = false;
+    gravelInst.visible = false;
     envGroup.add(gravelInst);
 
     // Initialize all pools hidden at scale 0
@@ -4247,6 +4297,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         const clampedInt = clamp(intensity, 0.1, 3.0);
 
         if (type === 'smoke') {
+            smokeInst.visible = true;
             const count = Math.max(1, Math.round(2 * clampedInt));
             for (let k = 0; k < count; k++) {
                 const idx = smokeState.cursor;
@@ -4262,6 +4313,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                 smokeState.size[idx] = 0.45 + 0.35 * clampedInt;
             }
         } else if (type === 'sparks') {
+            sparkInst.visible = true;
             const count = Math.max(2, Math.round(8 * clampedInt));
             for (let k = 0; k < count; k++) {
                 const idx = sparkState.cursor;
@@ -4277,6 +4329,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                 sparkState.size[idx] = 0.8 + fastRand() * 0.6;
             }
         } else if (type === 'gravel') {
+            gravelInst.visible = true;
             const count = Math.max(1, Math.round(3 * clampedInt));
             for (let k = 0; k < count; k++) {
                 const idx = gravelState.cursor;
@@ -4385,12 +4438,157 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         }
     }
 
+    let currentCrowdDensity = 1.0;
+    let crowdDrawDistSq = 240.0 * 240.0;
+    let ecoModeActive = false;
+    let flagAnimTimer = 0.0;
+
+    function mergeStaticGroupMeshes(group, excludeSet = null) {
+        if (!group) return 0;
+        group.updateMatrixWorld(true);
+        const invGroupWorld = group.matrixWorld.clone().invert();
+        const buckets = new Map();
+
+        function isExcluded(obj) {
+            if (!excludeSet) return false;
+            let cur = obj;
+            while (cur && cur !== group) {
+                if (excludeSet.has(cur)) return true;
+                cur = cur.parent;
+            }
+            return false;
+        }
+
+        group.traverse((obj) => {
+            if (!obj.isMesh || obj.isInstancedMesh || obj.isSkinnedMesh || obj.isSprite) return;
+            if (!obj.geometry || !obj.material || Array.isArray(obj.material)) return;
+            if (isExcluded(obj)) return;
+            const key = `${obj.material.uuid}|${obj.castShadow ? 1 : 0}|${obj.receiveShadow ? 1 : 0}`;
+            let list = buckets.get(key);
+            if (!list) {
+                list = [];
+                buckets.set(key, list);
+            }
+            list.push(obj);
+        });
+
+        let savedCalls = 0;
+        const relMat = new THREE.Matrix4();
+        for (const meshes of buckets.values()) {
+            if (meshes.length < 2) continue;
+            let hasUv = true;
+            let hasColor = true;
+            for (let i = 0; i < meshes.length; i++) {
+                const attrs = meshes[i].geometry.attributes;
+                if (!attrs.uv) hasUv = false;
+                if (!attrs.color) hasColor = false;
+            }
+
+            const prepared = [];
+            let valid = true;
+            for (let i = 0; i < meshes.length; i++) {
+                const m = meshes[i];
+                let g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+                relMat.multiplyMatrices(invGroupWorld, m.matrixWorld);
+                g.applyMatrix4(relMat);
+                if (!g.attributes.normal) g.computeVertexNormals();
+                for (const attrName of Object.keys(g.attributes)) {
+                    if (attrName === 'position' || attrName === 'normal') continue;
+                    if (attrName === 'uv' && hasUv) continue;
+                    if (attrName === 'color' && hasColor) continue;
+                    g.deleteAttribute(attrName);
+                }
+                if (!g.attributes.position) {
+                    valid = false;
+                    g.dispose();
+                    break;
+                }
+                prepared.push(g);
+            }
+
+            if (!valid || prepared.length < 2) {
+                for (let i = 0; i < prepared.length; i++) prepared[i].dispose();
+                continue;
+            }
+
+            const merged = mergeGeometries(prepared, false);
+            for (let i = 0; i < prepared.length; i++) prepared[i].dispose();
+            if (!merged) continue;
+
+            const ref = meshes[0];
+            const mergedMesh = new THREE.Mesh(merged, ref.material);
+            mergedMesh.name = `${group.name || 'env'}_merged_${savedCalls}`;
+            mergedMesh.castShadow = ref.castShadow;
+            mergedMesh.receiveShadow = ref.receiveShadow;
+            mergedMesh.matrixAutoUpdate = false;
+            mergedMesh.updateMatrix();
+            group.add(mergedMesh);
+
+            for (let i = 0; i < meshes.length; i++) {
+                const old = meshes[i];
+                if (old.parent) old.parent.remove(old);
+            }
+            savedCalls += meshes.length - 1;
+        }
+        return savedCalls;
+    }
+
+    // Batch static architectural sub-meshes sharing material & shadow flags
+    const garageExclude = new Set([radarDishPivot]);
+    mergeStaticGroupMeshes(standGroup);
+    mergeStaticGroupMeshes(garagesGroup, garageExclude);
+    mergeStaticGroupMeshes(gantryGroup);
+    mergeStaticGroupMeshes(scoringTower);
+    mergeStaticGroupMeshes(overpassGroup);
+    mergeStaticGroupMeshes(paddockGroup);
+
+    // Freeze matrixAutoUpdate on all static environment meshes & groups (huge CPU scene-graph win!)
+    const dynamicEnvObjects = new Set([
+        heliGroup,
+        mainRotorGroup,
+        tailRotorGroup,
+        heliSpotCone,
+        apexBlimp,
+        birdFlockInst,
+        radarDishPivot,
+        smokeInst,
+        sparkInst,
+        gravelInst,
+        rainLines,
+        wavingFlagsInst
+    ]);
+    for (let i = 0; i < marshals.length; i++) {
+        dynamicEnvObjects.add(marshals[i].armPivot);
+        if (marshals[i].armPivot && marshals[i].armPivot.parent) {
+            dynamicEnvObjects.add(marshals[i].armPivot.parent);
+        }
+    }
+    function isInsideDynamicBranch(obj) {
+        let cur = obj;
+        while (cur) {
+            if (dynamicEnvObjects.has(cur)) return true;
+            cur = cur.parent;
+        }
+        return false;
+    }
+    envGroup.updateMatrixWorld(true);
+    envGroup.traverse((obj) => {
+        if (isInsideDynamicBranch(obj)) return;
+        obj.updateMatrix();
+        obj.matrixAutoUpdate = false;
+    });
+    sky.updateMatrix();
+    sky.matrixAutoUpdate = false;
+
     function setQuality(preset) {
         if (!preset || typeof preset !== 'object') return;
-        const shadowsOn = Boolean(preset.shadows);
+        const reqShadowSize = typeof preset.shadowSize === 'number'
+            ? preset.shadowSize
+            : (typeof preset.shadowMapSize === 'number' ? preset.shadowMapSize : (preset.shadows ? 1024 : 0));
+        const shadowsOn = Boolean(preset.shadows) && reqShadowSize >= 256;
         sunLight.castShadow = shadowsOn;
-        if (shadowsOn && typeof preset.shadowMapSize === 'number' && preset.shadowMapSize >= 512) {
-            const sz = Math.round(preset.shadowMapSize);
+        if (shadowsOn) {
+            const sz = Math.round(reqShadowSize);
             if (sunLight.shadow.mapSize.x !== sz || sunLight.shadow.mapSize.y !== sz) {
                 sunLight.shadow.mapSize.set(sz, sz);
                 if (sunLight.shadow.map) {
@@ -4401,13 +4599,18 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             }
         }
 
-        const treeDensity = clamp(typeof preset.treeDensity === 'number' ? preset.treeDensity : 1.0, 0.25, 1.0);
-        const outerVisible = Boolean(preset.treeOuterVisible);
+        const treeDensity = clamp(typeof preset.treeDensity === 'number' ? preset.treeDensity : 1.0, 0.0, 1.0);
+        const treesEnabled = treeDensity > 0.001;
+        const outerVisible = treesEnabled && Boolean(preset.treeOuterVisible);
         for (let i = 0; i < scalableForestMeshes.length; i++) {
             const entry = scalableForestMeshes[i];
-            if (entry.tier === 'outer') {
+            if (!treesEnabled) {
+                entry.inst.visible = false;
+                entry.inst.count = 0;
+                entry.inst.castShadow = false;
+            } else if (entry.tier === 'outer') {
                 entry.inst.visible = outerVisible;
-                entry.inst.count = entry.maxCount;
+                entry.inst.count = Math.max(1, Math.round(entry.maxCount * treeDensity));
             } else {
                 entry.inst.visible = true;
                 entry.inst.count = Math.max(1, Math.round(entry.maxCount * treeDensity));
@@ -4415,14 +4618,25 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             }
         }
 
-        const crowdDensity = clamp(typeof preset.crowdDensity === 'number' ? preset.crowdDensity : 1.0, 0.25, 1.0);
+        currentCrowdDensity = clamp(typeof preset.crowdDensity === 'number' ? preset.crowdDensity : 1.0, 0.0, 1.0);
+        const crowdEnabled = currentCrowdDensity > 0.001;
+        crowdGroup.visible = crowdEnabled;
+        wavingFlagsInst.visible = crowdEnabled;
         for (let i = 0; i < scalableCrowdMeshes.length; i++) {
             const entry = scalableCrowdMeshes[i];
-            entry.inst.count = Math.max(1, Math.round(entry.maxCount * crowdDensity));
+            entry.inst.count = crowdEnabled ? Math.max(1, Math.round(entry.maxCount * currentCrowdDensity)) : 0;
+        }
+        const drawDist = typeof preset.crowdDrawDist === 'number' ? Math.max(0, preset.crowdDrawDist) : 240.0;
+        crowdDrawDistSq = drawDist * drawDist;
+        if (!crowdEnabled && drawDist === 0) {
+            bucketSeatsInst.visible = false;
         }
 
-        const rainScale = clamp(typeof preset.rainScale === 'number' ? preset.rainScale : 1.0, 0.2, 1.0);
-        activeRainCount = Math.max(80, Math.round(RAIN_COUNT * rainScale));
+        ecoModeActive = preset.cpuMode === 'eco';
+        birdFlockInst.visible = !ecoModeActive && (treesEnabled || crowdEnabled);
+
+        const rainScale = clamp(typeof preset.rainScale === 'number' ? preset.rainScale : 1.0, 0.15, 1.0);
+        activeRainCount = Math.max(60, Math.round(RAIN_COUNT * rainScale));
         if (typeof rainGeo.setDrawRange === 'function') {
             rainGeo.setDrawRange(0, activeRainCount * 2);
         }
@@ -4476,10 +4690,35 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             hooks.updateWeatherShaderUniforms(currentWeatherPreset.wetness, elapsedTime, null, currentWeatherKey);
         }
 
-        // 2. Animate Grandstand, Handheld & Mound Tifosi Flags (Crowds & Pit Crew animate on GPU via applyCrowdShader!)
-        for (let f = 0; f < grandstandFlags.length; f++) {
-            const fl = grandstandFlags[f];
-            fl.mesh.rotation.y = (fl.baseYaw || 0) + Math.sin(elapsedTime * 3.8 + fl.phase) * 0.35;
+        // 1B. Distance-cull heavy main grandstand spectators & contoured bucket seats when far from main straight
+        const gsDx = _focusVec.x + 26.0;
+        const gsDz = _focusVec.z + 60.0;
+        const gsDistSq = gsDx * gsDx + gsDz * gsDz;
+        const nearGrandstand = crowdDrawDistSq > 0 && gsDistSq <= crowdDrawDistSq;
+        bucketSeatsInst.visible = nearGrandstand;
+        if (currentCrowdDensity > 0.001) {
+            crowdSeatedWatchInst.visible = nearGrandstand;
+            crowdSeatedCheerInst.visible = nearGrandstand;
+        }
+
+        // 2. Animate Grandstand, Handheld & Mound Tifosi Flags via single batched InstancedMesh (30Hz normal / 15Hz eco)
+        if (wavingFlagsInst.visible) {
+            flagAnimTimer += safeDt;
+            const flagStep = ecoModeActive ? 0.066 : 0.033;
+            if (flagAnimTimer >= flagStep) {
+                flagAnimTimer = 0.0;
+                for (let f = 0; f < grandstandFlags.length; f++) {
+                    const fl = grandstandFlags[f];
+                    const yaw = (fl.baseYaw || 0) + Math.sin(elapsedTime * 3.8 + fl.phase) * 0.35;
+                    _camEuler.set(0, yaw, 0, 'YXZ');
+                    _dummyQuat.setFromEuler(_camEuler);
+                    _dummyPos.set(fl.x, fl.y, fl.z);
+                    _dummyScale.set(fl.w, fl.h, 1.0);
+                    _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                    wavingFlagsInst.setMatrixAt(f, _dummyMat);
+                }
+                wavingFlagsInst.instanceMatrix.needsUpdate = true;
+            }
         }
 
         // 4. Animate Corner Flag Marshals (Green normal / Yellow caution flash on collision)
@@ -4524,157 +4763,174 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         apexBlimp.position.set(bx, by, bz);
         apexBlimp.lookAt(95.0 + Math.cos(blimpNextAng) * 235.0, by, -70.0 + Math.sin(blimpNextAng) * 260.0);
 
-        for (let b = 0; b < BIRD_COUNT; b++) {
-            const flockCluster = b % 3;
-            const cx = flockCluster === 0 ? 110 : (flockCluster === 1 ? -15 : 220);
-            const cz = flockCluster === 0 ? -120 : (flockCluster === 1 ? -210 : 50);
-            const ang = elapsedTime * (0.28 + flockCluster * 0.05) + b * 0.45;
-            const rad = 28.0 + (b % 7) * 5.2;
-            const bwx = cx + Math.cos(ang) * rad;
-            const bwz = cz + Math.sin(ang) * rad;
-            const bwy = 54.0 + flockCluster * 8.0 + Math.sin(elapsedTime * 1.4 + b) * 2.5;
-            _camEuler.set(0, -ang, 0.16, 'YXZ');
-            _dummyQuat.setFromEuler(_camEuler);
-            _dummyPos.set(bwx, bwy, bwz);
-            const flap = 0.65 + 0.55 * Math.sin(elapsedTime * 8.5 + b * 1.7);
-            _dummyScale.set(1.0, flap, 1.0);
-            _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-            birdFlockInst.setMatrixAt(b, _dummyMat);
+        if (birdFlockInst.visible) {
+            for (let b = 0; b < BIRD_COUNT; b++) {
+                const flockCluster = b % 3;
+                const cx = flockCluster === 0 ? 110 : (flockCluster === 1 ? -15 : 220);
+                const cz = flockCluster === 0 ? -120 : (flockCluster === 1 ? -210 : 50);
+                const ang = elapsedTime * (0.28 + flockCluster * 0.05) + b * 0.45;
+                const rad = 28.0 + (b % 7) * 5.2;
+                const bwx = cx + Math.cos(ang) * rad;
+                const bwz = cz + Math.sin(ang) * rad;
+                const bwy = 54.0 + flockCluster * 8.0 + Math.sin(elapsedTime * 1.4 + b) * 2.5;
+                _camEuler.set(0, -ang, 0.16, 'YXZ');
+                _dummyQuat.setFromEuler(_camEuler);
+                _dummyPos.set(bwx, bwy, bwz);
+                const flap = 0.65 + 0.55 * Math.sin(elapsedTime * 8.5 + b * 1.7);
+                _dummyScale.set(1.0, flap, 1.0);
+                _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                birdFlockInst.setMatrixAt(b, _dummyMat);
+            }
+            birdFlockInst.instanceMatrix.needsUpdate = true;
         }
-        birdFlockInst.instanceMatrix.needsUpdate = true;
 
-        // 6. Update Pooled Smoke, Sparks & Gravel Particles (Zero GC + Near-Camera Lens Guard)
+        // 6. Update Pooled Smoke, Sparks & Gravel Particles (Zero GC + idle-pool short-circuit)
         const camPos = (simContext && simContext.camera && simContext.camera.position) ? simContext.camera.position : null;
-        let smokeDirty = false;
-        for (let i = 0; i < SMOKE_COUNT; i++) {
-            if (smokeState.life[i] > 0) {
-                smokeDirty = true;
-                smokeState.life[i] -= safeDt;
-                if (smokeState.life[i] <= 0) {
-                    _dummyScale.set(0, 0, 0);
-                    _dummyQuat.identity();
-                    _dummyPos.set(0, -50, 0);
-                    _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-                    smokeInst.setMatrixAt(i, _dummyMat);
-                } else {
-                    smokeState.px[i] += smokeState.vx[i] * safeDt;
-                    smokeState.py[i] += smokeState.vy[i] * safeDt;
-                    smokeState.pz[i] += smokeState.vz[i] * safeDt;
-                    smokeState.vx[i] *= 1.0 - Math.min(1.0, safeDt * 1.8);
-                    smokeState.vz[i] *= 1.0 - Math.min(1.0, safeDt * 1.8);
-                    const t = 1.0 - (smokeState.life[i] / smokeState.maxLife[i]);
-                    const sc = Math.min(1.25, smokeState.size[i] * (0.7 + t * 2.3) * (1.0 - t * 0.4));
-                    _dummyPos.set(smokeState.px[i], smokeState.py[i], smokeState.pz[i]);
-                    let hideNearCam = false;
-                    if (camPos) {
-                        const dx = smokeState.px[i] - camPos.x;
-                        const dy = smokeState.py[i] - camPos.y;
-                        const dz = smokeState.pz[i] - camPos.z;
-                        if (dx * dx + dy * dy + dz * dz < 5.5) hideNearCam = true;
-                    }
-                    if (simContext && simContext.camera) {
-                        _dummyQuat.copy(simContext.camera.quaternion);
-                    } else {
+        if (smokeInst.visible) {
+            let smokeDirty = false;
+            let smokeAlive = 0;
+            for (let i = 0; i < SMOKE_COUNT; i++) {
+                if (smokeState.life[i] > 0) {
+                    smokeDirty = true;
+                    smokeState.life[i] -= safeDt;
+                    if (smokeState.life[i] <= 0) {
+                        _dummyScale.set(0, 0, 0);
                         _dummyQuat.identity();
-                    }
-                    if (hideNearCam) {
-                        _dummyPos.set(0, -100, 0);
-                        _dummyScale.set(0, 0, 0);
+                        _dummyPos.set(0, -50, 0);
+                        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                        smokeInst.setMatrixAt(i, _dummyMat);
                     } else {
-                        _dummyScale.set(sc, sc, sc);
+                        smokeAlive++;
+                        smokeState.px[i] += smokeState.vx[i] * safeDt;
+                        smokeState.py[i] += smokeState.vy[i] * safeDt;
+                        smokeState.pz[i] += smokeState.vz[i] * safeDt;
+                        smokeState.vx[i] *= 1.0 - Math.min(1.0, safeDt * 1.8);
+                        smokeState.vz[i] *= 1.0 - Math.min(1.0, safeDt * 1.8);
+                        const t = 1.0 - (smokeState.life[i] / smokeState.maxLife[i]);
+                        const sc = Math.min(1.25, smokeState.size[i] * (0.7 + t * 2.3) * (1.0 - t * 0.4));
+                        _dummyPos.set(smokeState.px[i], smokeState.py[i], smokeState.pz[i]);
+                        let hideNearCam = false;
+                        if (camPos) {
+                            const dx = smokeState.px[i] - camPos.x;
+                            const dy = smokeState.py[i] - camPos.y;
+                            const dz = smokeState.pz[i] - camPos.z;
+                            if (dx * dx + dy * dy + dz * dz < 5.5) hideNearCam = true;
+                        }
+                        if (simContext && simContext.camera) {
+                            _dummyQuat.copy(simContext.camera.quaternion);
+                        } else {
+                            _dummyQuat.identity();
+                        }
+                        if (hideNearCam) {
+                            _dummyPos.set(0, -100, 0);
+                            _dummyScale.set(0, 0, 0);
+                        } else {
+                            _dummyScale.set(sc, sc, sc);
+                        }
+                        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                        smokeInst.setMatrixAt(i, _dummyMat);
                     }
-                    _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-                    smokeInst.setMatrixAt(i, _dummyMat);
                 }
             }
+            if (smokeDirty) smokeInst.instanceMatrix.needsUpdate = true;
+            if (smokeAlive === 0) smokeInst.visible = false;
         }
-        if (smokeDirty) smokeInst.instanceMatrix.needsUpdate = true;
 
-        let sparkDirty = false;
-        for (let i = 0; i < SPARK_COUNT; i++) {
-            if (sparkState.life[i] > 0) {
-                sparkDirty = true;
-                sparkState.life[i] -= safeDt;
-                if (sparkState.life[i] <= 0) {
-                    _dummyScale.set(0, 0, 0);
-                    _dummyQuat.identity();
-                    _dummyPos.set(0, -50, 0);
-                    _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-                    sparkInst.setMatrixAt(i, _dummyMat);
-                } else {
-                    sparkState.vy[i] -= 18.0 * safeDt;
-                    sparkState.px[i] += sparkState.vx[i] * safeDt;
-                    sparkState.py[i] += sparkState.vy[i] * safeDt;
-                    sparkState.pz[i] += sparkState.vz[i] * safeDt;
-                    const ground = getTerrainHeight(sparkState.px[i], sparkState.pz[i]);
-                    if (sparkState.py[i] < ground + 0.03) {
-                        sparkState.py[i] = ground + 0.03;
-                        sparkState.vy[i] = Math.abs(sparkState.vy[i]) * 0.45;
-                    }
-                    _velDir.set(sparkState.vx[i], sparkState.vy[i], sparkState.vz[i]);
-                    if (_velDir.lengthSq() > 1e-4) _velDir.normalize();
-                    else _velDir.copy(Z_AXIS);
-                    _dummyQuat.setFromUnitVectors(Z_AXIS, _velDir);
-                    _dummyPos.set(sparkState.px[i], sparkState.py[i], sparkState.pz[i]);
-                    let hideNearCam = false;
-                    if (camPos) {
-                        const dx = sparkState.px[i] - camPos.x;
-                        const dy = sparkState.py[i] - camPos.y;
-                        const dz = sparkState.pz[i] - camPos.z;
-                        if (dx * dx + dy * dy + dz * dz < 3.0) hideNearCam = true;
-                    }
-                    const fade = clamp(sparkState.life[i] / sparkState.maxLife[i], 0.05, 1.0);
-                    if (hideNearCam) {
-                        _dummyPos.set(0, -100, 0);
+        if (sparkInst.visible) {
+            let sparkDirty = false;
+            let sparkAlive = 0;
+            for (let i = 0; i < SPARK_COUNT; i++) {
+                if (sparkState.life[i] > 0) {
+                    sparkDirty = true;
+                    sparkState.life[i] -= safeDt;
+                    if (sparkState.life[i] <= 0) {
                         _dummyScale.set(0, 0, 0);
+                        _dummyQuat.identity();
+                        _dummyPos.set(0, -50, 0);
+                        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                        sparkInst.setMatrixAt(i, _dummyMat);
                     } else {
-                        _dummyScale.set(fade, fade, sparkState.size[i] * fade);
+                        sparkAlive++;
+                        sparkState.vy[i] -= 18.0 * safeDt;
+                        sparkState.px[i] += sparkState.vx[i] * safeDt;
+                        sparkState.py[i] += sparkState.vy[i] * safeDt;
+                        sparkState.pz[i] += sparkState.vz[i] * safeDt;
+                        const ground = getTerrainHeight(sparkState.px[i], sparkState.pz[i]);
+                        if (sparkState.py[i] < ground + 0.03) {
+                            sparkState.py[i] = ground + 0.03;
+                            sparkState.vy[i] = Math.abs(sparkState.vy[i]) * 0.45;
+                        }
+                        _velDir.set(sparkState.vx[i], sparkState.vy[i], sparkState.vz[i]);
+                        if (_velDir.lengthSq() > 1e-4) _velDir.normalize();
+                        else _velDir.copy(Z_AXIS);
+                        _dummyQuat.setFromUnitVectors(Z_AXIS, _velDir);
+                        _dummyPos.set(sparkState.px[i], sparkState.py[i], sparkState.pz[i]);
+                        let hideNearCam = false;
+                        if (camPos) {
+                            const dx = sparkState.px[i] - camPos.x;
+                            const dy = sparkState.py[i] - camPos.y;
+                            const dz = sparkState.pz[i] - camPos.z;
+                            if (dx * dx + dy * dy + dz * dz < 3.0) hideNearCam = true;
+                        }
+                        const fade = clamp(sparkState.life[i] / sparkState.maxLife[i], 0.05, 1.0);
+                        if (hideNearCam) {
+                            _dummyPos.set(0, -100, 0);
+                            _dummyScale.set(0, 0, 0);
+                        } else {
+                            _dummyScale.set(fade, fade, sparkState.size[i] * fade);
+                        }
+                        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                        sparkInst.setMatrixAt(i, _dummyMat);
                     }
-                    _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-                    sparkInst.setMatrixAt(i, _dummyMat);
                 }
             }
+            if (sparkDirty) sparkInst.instanceMatrix.needsUpdate = true;
+            if (sparkAlive === 0) sparkInst.visible = false;
         }
-        if (sparkDirty) sparkInst.instanceMatrix.needsUpdate = true;
 
-        let gravelDirty = false;
-        for (let i = 0; i < GRAVEL_COUNT; i++) {
-            if (gravelState.life[i] > 0) {
-                gravelDirty = true;
-                gravelState.life[i] -= safeDt;
-                if (gravelState.life[i] <= 0) {
-                    _dummyScale.set(0, 0, 0);
-                    _dummyQuat.identity();
-                    _dummyPos.set(0, -50, 0);
-                    _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-                    gravelInst.setMatrixAt(i, _dummyMat);
-                } else {
-                    gravelState.vy[i] -= 15.0 * safeDt;
-                    gravelState.px[i] += gravelState.vx[i] * safeDt;
-                    gravelState.py[i] += gravelState.vy[i] * safeDt;
-                    gravelState.pz[i] += gravelState.vz[i] * safeDt;
-                    _dummyPos.set(gravelState.px[i], gravelState.py[i], gravelState.pz[i]);
-                    _dummyQuat.identity();
-                    let hideNearCam = false;
-                    if (camPos) {
-                        const dx = gravelState.px[i] - camPos.x;
-                        const dy = gravelState.py[i] - camPos.y;
-                        const dz = gravelState.pz[i] - camPos.z;
-                        if (dx * dx + dy * dy + dz * dz < 4.5) hideNearCam = true;
-                    }
-                    const s = gravelState.size[i] * clamp(gravelState.life[i] / gravelState.maxLife[i], 0.1, 1.0);
-                    if (hideNearCam) {
-                        _dummyPos.set(0, -100, 0);
+        if (gravelInst.visible) {
+            let gravelDirty = false;
+            let gravelAlive = 0;
+            for (let i = 0; i < GRAVEL_COUNT; i++) {
+                if (gravelState.life[i] > 0) {
+                    gravelDirty = true;
+                    gravelState.life[i] -= safeDt;
+                    if (gravelState.life[i] <= 0) {
                         _dummyScale.set(0, 0, 0);
+                        _dummyQuat.identity();
+                        _dummyPos.set(0, -50, 0);
+                        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                        gravelInst.setMatrixAt(i, _dummyMat);
                     } else {
-                        _dummyScale.set(s, s, s);
+                        gravelAlive++;
+                        gravelState.vy[i] -= 15.0 * safeDt;
+                        gravelState.px[i] += gravelState.vx[i] * safeDt;
+                        gravelState.py[i] += gravelState.vy[i] * safeDt;
+                        gravelState.pz[i] += gravelState.vz[i] * safeDt;
+                        _dummyPos.set(gravelState.px[i], gravelState.py[i], gravelState.pz[i]);
+                        _dummyQuat.identity();
+                        let hideNearCam = false;
+                        if (camPos) {
+                            const dx = gravelState.px[i] - camPos.x;
+                            const dy = gravelState.py[i] - camPos.y;
+                            const dz = gravelState.pz[i] - camPos.z;
+                            if (dx * dx + dy * dy + dz * dz < 4.5) hideNearCam = true;
+                        }
+                        const s = gravelState.size[i] * clamp(gravelState.life[i] / gravelState.maxLife[i], 0.1, 1.0);
+                        if (hideNearCam) {
+                            _dummyPos.set(0, -100, 0);
+                            _dummyScale.set(0, 0, 0);
+                        } else {
+                            _dummyScale.set(s, s, s);
+                        }
+                        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                        gravelInst.setMatrixAt(i, _dummyMat);
                     }
-                    _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-                    gravelInst.setMatrixAt(i, _dummyMat);
                 }
             }
+            if (gravelDirty) gravelInst.instanceMatrix.needsUpdate = true;
+            if (gravelAlive === 0) gravelInst.visible = false;
         }
-        if (gravelDirty) gravelInst.instanceMatrix.needsUpdate = true;
 
         // 7. Active 3D Falling Rain Streaks when rainIntensity > 0
         if (currentWeatherPreset.rainIntensity > 0.0) {
@@ -4717,7 +4973,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             pineCount: pinePlacements.length,
             oakCount: oakPlacements.length,
             shrubCount: shrubPlacements.length,
-            forestSectorCount: 8,
+            forestSectorCount: FOREST_SECTOR_COUNT,
             treePlacements,
             mountainRings: 2,
             overpassClearance,

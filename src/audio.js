@@ -751,7 +751,7 @@ export function createAudioSystem(simBus = SimBus) {
 
         for (let i = 0; i < racers.length; i++) {
             const r = racers[i];
-            if (!r) continue;
+            if (!r || (r.root && r.root.visible === false)) continue;
             const pos = r.root ? r.root.position : (r.position || r);
             if (!pos) continue;
             const dx = (pos.x || 0) - lx;

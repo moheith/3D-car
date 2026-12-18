@@ -30,9 +30,10 @@ import { createAIRacers } from './ai-racers.js';
 import { createHudController } from './hud.js';
 
 const CAMERA_MODES = Object.freeze(['chase', 'cockpit', 'engine', 'hood', 'orbit']);
-const QUALITY_CYCLE = Object.freeze(['auto', 'ultra', 'high', 'medium', 'low']);
-const TIER_ORDER = Object.freeze(['low', 'medium', 'high', 'ultra']);
+const QUALITY_CYCLE = Object.freeze(['auto', 'ultra', 'high', 'medium', 'low', 'potato']);
+const TIER_ORDER = Object.freeze(['potato', 'low', 'medium', 'high', 'ultra']);
 const QUALITY_STORAGE_KEY = 'apex_sovereign_quality';
+const SETTINGS_STORAGE_KEY = 'apex_sovereign_settings_v2';
 const HALF_TRACK_LENGTH = TRACK_LENGTH * 0.5;
 const S2_ARC_DIST = SECTOR_GATES[1].arcDist;
 const S3_ARC_DIST = SECTOR_GATES[2].arcDist;
@@ -88,12 +89,44 @@ export async function init() {
     }
 
     // ------------------------------------------------------------------------
-    // 1. RENDERER, SCENE, CAMERA & POST-PROCESSING PIPELINE
+    // 1. SAVED SETTINGS & WEBGL GPU PREFERENCE, RENDERER, SCENE & CAMERA
     // ------------------------------------------------------------------------
+    function readInitialSavedSettings() {
+        let parsed = null;
+        let urlQuality = null;
+        let urlGpu = null;
+        try {
+            const params = new URLSearchParams(window.location.search);
+            const qParam = String(params.get('quality') || '').toLowerCase();
+            if (QUALITY_CYCLE.includes(qParam)) urlQuality = qParam;
+            const gParam = String(params.get('gpu') || '').toLowerCase();
+            if (gParam === 'low' || gParam === 'low-power' || gParam === 'igpu') urlGpu = 'low-power';
+            else if (gParam === 'high' || gParam === 'high-performance' || gParam === 'dgpu') urlGpu = 'high-performance';
+
+            const rawV2 = window.localStorage?.getItem(SETTINGS_STORAGE_KEY);
+            if (rawV2) {
+                const obj = JSON.parse(rawV2);
+                if (obj && typeof obj === 'object') parsed = obj;
+            } else {
+                const legacy = String(window.localStorage?.getItem(QUALITY_STORAGE_KEY) || '').toLowerCase();
+                if (QUALITY_CYCLE.includes(legacy)) parsed = { mode: legacy };
+            }
+        } catch {
+            // Ignore private-browsing or corrupt storage restrictions
+        }
+
+        const gpuPreference = urlGpu
+            || (parsed && (parsed.gpuPreference === 'low-power' || parsed.gpuPreference === 'high-performance') ? parsed.gpuPreference : 'high-performance');
+        return { parsed, urlQuality, gpuPreference };
+    }
+
+    const savedBoot = readInitialSavedSettings();
+    const activeGpuPreference = savedBoot.gpuPreference;
+
     const renderer = new THREE.WebGLRenderer({
         canvas,
         antialias: false,
-        powerPreference: 'high-performance',
+        powerPreference: activeGpuPreference,
         stencil: false
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
@@ -108,12 +141,17 @@ export async function init() {
 
     let activeGraphicsMode = 'auto';
     let activeGraphicsTier = 'high';
-    let activeDprCap = 1.35;
+    let activeDprCap = 1.25;
+    let activeSettings = null;
     const autoFailedTiers = new Set();
     let autoWinFrames = 0;
     let autoWinTime = 0.0;
     let lowFpsStreak = 0;
     let highFpsStreak = 0;
+    let shadowUpdateTimer = 0.0;
+    let driverIkTimer = 0.0;
+    let smokeFps = 60.0;
+    let rawFrameMs = 16.67;
 
     function classifyHardwareTier(adapterLabel) {
         const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
@@ -125,9 +163,11 @@ export async function init() {
             : 8;
         const raw = String(adapterLabel || '');
 
+        if (/swiftshader|llvmpipe|basic render|warp/i.test(raw) || cores <= 2 || ramGb <= 2) {
+            return 'potato';
+        }
         if (
             /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
-            /swiftshader|llvmpipe|basic render|warp/i.test(raw) ||
             /intel.*(uhd|hd graphics)/i.test(raw) ||
             cores <= 4 ||
             ramGb <= 4
@@ -143,36 +183,76 @@ export async function init() {
         return 'medium';
     }
 
-    function detectHardwareProfile(adapterLabel) {
-        let saved = null;
-        try {
-            const params = new URLSearchParams(window.location.search);
-            const qParam = String(params.get('quality') || '').toLowerCase();
-            if (QUALITY_CYCLE.includes(qParam)) saved = qParam;
-            else {
-                const stored = String(window.localStorage?.getItem(QUALITY_STORAGE_KEY) || '').toLowerCase();
-                if (QUALITY_CYCLE.includes(stored)) saved = stored;
-            }
-        } catch {
-            // Ignore private-browsing storage restrictions
-        }
-
-        const mode = saved || 'auto';
-        const initialTier = mode === 'auto' ? classifyHardwareTier(adapterLabel) : mode;
-        return { mode, initialTier };
+    function buildSettingsFromPreset(tierKey, modeKey = 'auto', gpuPref = activeGpuPreference) {
+        const resolvedTier = GRAPHICS_PRESETS[tierKey] ? tierKey : 'medium';
+        const p = GRAPHICS_PRESETS[resolvedTier];
+        const bloom = Boolean(p.bloom);
+        const smaa = Boolean(p.smaa);
+        const speedFx = Boolean(p.speedFx);
+        const shSize = p.shadows ? Math.round(p.shadowSize ?? p.shadowMapSize ?? 1024) : 0;
+        return {
+            mode: modeKey,
+            tier: resolvedTier,
+            dpr: p.dpr ?? p.maxDpr ?? 1.0,
+            minDpr: p.minDpr ?? 0.5,
+            maxDpr: p.maxDpr ?? 1.5,
+            dynamicRes: modeKey === 'auto' ? true : Boolean(p.dynamicRes),
+            bloom,
+            smaa,
+            speedFx,
+            postMode: (!bloom && !smaa && !speedFx) ? 'direct' : 'full',
+            shadows: Boolean(p.shadows) && shSize >= 256,
+            shadowSize: shSize,
+            shadowMapSize: shSize,
+            shadowRateHz: p.shadowRateHz ?? 30,
+            treeDensity: typeof p.treeDensity === 'number' ? p.treeDensity : 1.0,
+            treeOuterVisible: Boolean(p.treeOuterVisible),
+            crowdDensity: typeof p.crowdDensity === 'number' ? p.crowdDensity : 1.0,
+            crowdDrawDist: typeof p.crowdDrawDist === 'number' ? p.crowdDrawDist : 220,
+            aiCount: typeof p.aiCount === 'number' ? p.aiCount : 4,
+            rainScale: typeof p.rainScale === 'number' ? p.rainScale : 1.0,
+            cameraFar: p.cameraFar ?? 1600,
+            fpsCap: typeof p.fpsCap === 'number' ? p.fpsCap : 60,
+            cpuMode: p.cpuMode === 'eco' ? 'eco' : 'full',
+            cockpitHudHz: typeof p.cockpitHudHz === 'number' ? p.cockpitHudHz : 20,
+            gpuPreference: gpuPref
+        };
     }
 
-    const initialHardware = detectHardwareProfile(webglAdapterLabel);
-    activeGraphicsMode = initialHardware.mode;
-    activeGraphicsTier = initialHardware.initialTier;
-    activeDprCap = (GRAPHICS_PRESETS[activeGraphicsTier] || GRAPHICS_PRESETS.medium).maxDpr;
+    function resolveInitialSettings(adapterLabel) {
+        const autoTier = classifyHardwareTier(adapterLabel);
+        if (savedBoot.urlQuality) {
+            const t = savedBoot.urlQuality === 'auto' ? autoTier : savedBoot.urlQuality;
+            return buildSettingsFromPreset(t, savedBoot.urlQuality, activeGpuPreference);
+        }
+        const stored = savedBoot.parsed;
+        if (stored && stored.mode === 'custom') {
+            const base = buildSettingsFromPreset(stored.tier || autoTier, 'custom', activeGpuPreference);
+            return {
+                ...base,
+                ...stored,
+                mode: 'custom',
+                gpuPreference: activeGpuPreference
+            };
+        }
+        if (stored && QUALITY_CYCLE.includes(stored.mode)) {
+            const t = stored.mode === 'auto' ? autoTier : stored.mode;
+            return buildSettingsFromPreset(t, stored.mode, activeGpuPreference);
+        }
+        return buildSettingsFromPreset(autoTier, 'auto', activeGpuPreference);
+    }
+
+    activeSettings = resolveInitialSettings(webglAdapterLabel);
+    activeGraphicsMode = activeSettings.mode;
+    activeGraphicsTier = activeSettings.tier;
+    activeDprCap = activeSettings.dpr;
 
     canvas.addEventListener('webglcontextlost', (e) => {
         if (e && typeof e.preventDefault === 'function') e.preventDefault();
         hud.showBanner('WEBGL GPU CONTEXT LOST — RECOVERING...', '#ef4444', 3.0);
     }, false);
     canvas.addEventListener('webglcontextrestored', () => {
-        applyGraphicsQuality('low', activeGraphicsMode, null, true);
+        applySettings(buildSettingsFromPreset('low', activeGraphicsMode, activeGpuPreference), { announce: false, persist: false });
         hud.showBanner('GPU CONTEXT RESTORED (LOW QUALITY FOR STABILITY)', '#f59e0b', 2.4);
     }, false);
 
@@ -194,12 +274,19 @@ export async function init() {
         lastSceneTriangles = renderer.info.render.triangles;
     };
 
+    const computeEffectiveDpr = (settings) => {
+        const s = settings || activeSettings;
+        const requested = clamp(typeof s?.dpr === 'number' ? s.dpr : activeDprCap, 0.5, 1.5);
+        if (s && s.dynamicRes === false) return requested;
+        return clamp(Math.min(window.devicePixelRatio || 1, requested), 0.5, 1.5);
+    };
+
     const onResize = () => {
         const w = Math.max(1, window.innerWidth);
         const h = Math.max(1, window.innerHeight);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        const dpr = clamp(Math.min(window.devicePixelRatio || 1, activeDprCap), 0.5, 1.5);
+        const dpr = computeEffectiveDpr(activeSettings);
         renderer.setPixelRatio(dpr);
         renderer.setSize(w, h, false);
         post.resize(w, h);
@@ -276,7 +363,11 @@ export async function init() {
         },
         onWeatherChange: (w) => setWeather(w),
         onColorChange: (c) => setCarColor(c),
-        onCycleQuality: () => cycleGraphicsQuality()
+        onCycleQuality: () => cycleGraphicsQuality(),
+        onSelectPreset: (pKey) => setGraphicsQuality(pKey),
+        onSettingsChange: (patch) => updateSettings(patch),
+        onApplyGpuPreference: (pref) => applyGpuPreference(pref),
+        onRequestStats: () => ({ settings: { ...activeSettings }, hw: getHardwareSnapshot() })
     });
 
     hud.setLoadingProgress(0.15, 'Initializing WebGLRenderer & Post Pipeline...');
@@ -324,7 +415,7 @@ export async function init() {
     });
     env.applyWeather('day');
     post.setWeather('day');
-    applyGraphicsQuality(activeGraphicsTier, activeGraphicsMode, null, false);
+    applySettings(activeSettings, { announce: false, persist: false });
 
     // ------------------------------------------------------------------------
     // 4. FREE-ROAM TIMING & ACTION CONTROLLERS
@@ -483,42 +574,119 @@ export async function init() {
         }
     }
 
-    function applyGraphicsQuality(tierKey, modeKey = activeGraphicsMode, customDpr = null, announce = false) {
-        const resolvedTier = GRAPHICS_PRESETS[tierKey] ? tierKey : 'medium';
-        const resolvedMode = QUALITY_CYCLE.includes(modeKey) ? modeKey : 'auto';
-        const preset = GRAPHICS_PRESETS[resolvedTier];
+    function getHardwareSnapshot() {
+        return {
+            gpuLabel: webglAdapterLabel,
+            gpuPreference: activeGpuPreference,
+            cores: (typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number') ? navigator.hardwareConcurrency : 0,
+            memoryGb: (typeof navigator !== 'undefined' && typeof navigator.deviceMemory === 'number') ? navigator.deviceMemory : 0,
+            calls: lastSceneCalls || renderer.info.render.calls,
+            triangles: lastSceneTriangles || renderer.info.render.triangles,
+            fps: Math.round(smokeFps),
+            postMode: (post && typeof post.getPostMode === 'function') ? post.getPostMode() : 'full'
+        };
+    }
 
-        activeGraphicsTier = resolvedTier;
-        activeGraphicsMode = resolvedMode;
-        activeDprCap = clamp(
-            typeof customDpr === 'number' ? customDpr : preset.maxDpr,
-            preset.minDpr,
-            preset.maxDpr
-        );
+    function persistSettings(settings) {
+        try {
+            window.localStorage?.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+            if (QUALITY_CYCLE.includes(settings.mode)) {
+                window.localStorage?.setItem(QUALITY_STORAGE_KEY, settings.mode);
+            }
+        } catch {
+            // Ignore private-browsing storage restrictions
+        }
+    }
+
+    function applySettings(nextSettings, opts = {}) {
+        const announce = Boolean(opts.announce);
+        const persist = opts.persist !== false;
+        const base = nextSettings || activeSettings || buildSettingsFromPreset('medium', 'auto', activeGpuPreference);
+
+        const bloom = Boolean(base.bloom);
+        const smaa = Boolean(base.smaa);
+        const speedFx = Boolean(base.speedFx);
+        const postMode = (!bloom && !smaa && !speedFx) ? 'direct' : 'full';
+        const reqShadow = typeof base.shadowSize === 'number'
+            ? base.shadowSize
+            : (typeof base.shadowMapSize === 'number' ? base.shadowMapSize : (base.shadows ? 1024 : 0));
+        const shadows = Boolean(base.shadows) && reqShadow >= 256;
+        const shadowSize = shadows ? Math.round(reqShadow) : 0;
+        const shadowRateHz = clamp(Math.round(typeof base.shadowRateHz === 'number' ? base.shadowRateHz : 30), 10, 60);
+        const dpr = clamp(typeof base.dpr === 'number' ? base.dpr : (base.maxDpr || 1.0), 0.5, 1.5);
+        const mode = base.mode || 'auto';
+        const tier = GRAPHICS_PRESETS[base.tier] ? base.tier : activeGraphicsTier;
+
+        activeSettings = {
+            ...base,
+            mode,
+            tier,
+            dpr,
+            minDpr: typeof base.minDpr === 'number' ? base.minDpr : 0.5,
+            maxDpr: typeof base.maxDpr === 'number' ? base.maxDpr : 1.5,
+            dynamicRes: Boolean(base.dynamicRes),
+            bloom,
+            smaa,
+            speedFx,
+            postMode,
+            shadows,
+            shadowSize,
+            shadowMapSize: shadowSize,
+            shadowRateHz,
+            treeDensity: clamp(typeof base.treeDensity === 'number' ? base.treeDensity : 1.0, 0.0, 1.0),
+            treeOuterVisible: Boolean(base.treeOuterVisible) && (typeof base.treeDensity !== 'number' || base.treeDensity > 0.001),
+            crowdDensity: clamp(typeof base.crowdDensity === 'number' ? base.crowdDensity : 1.0, 0.0, 1.0),
+            crowdDrawDist: typeof base.crowdDrawDist === 'number' ? Math.max(0, base.crowdDrawDist) : 220,
+            aiCount: Math.round(clamp(typeof base.aiCount === 'number' ? base.aiCount : 4, 0, 4)),
+            rainScale: clamp(typeof base.rainScale === 'number' ? base.rainScale : 1.0, 0.15, 1.0),
+            cameraFar: clamp(Math.round(typeof base.cameraFar === 'number' ? base.cameraFar : 1600), 600, 2600),
+            fpsCap: Math.round(clamp(typeof base.fpsCap === 'number' ? base.fpsCap : 60, 0, 240)),
+            cpuMode: base.cpuMode === 'eco' ? 'eco' : 'full',
+            cockpitHudHz: Math.round(clamp(typeof base.cockpitHudHz === 'number' ? base.cockpitHudHz : 20, 0, 60)),
+            gpuPreference: activeGpuPreference
+        };
+
+        activeGraphicsMode = activeSettings.mode;
+        activeGraphicsTier = activeSettings.tier;
+        activeDprCap = activeSettings.dpr;
+        autoWinFrames = 0;
+        autoWinTime = 0.0;
+        lowFpsStreak = 0;
+        highFpsStreak = 0;
 
         const w = Math.max(1, window.innerWidth);
         const h = Math.max(1, window.innerHeight);
-        const dpr = clamp(Math.min(window.devicePixelRatio || 1, activeDprCap), 0.5, 1.5);
-        renderer.setPixelRatio(dpr);
+        const effectiveDpr = computeEffectiveDpr(activeSettings);
+        renderer.setPixelRatio(effectiveDpr);
         renderer.setSize(w, h, false);
-        renderer.shadowMap.enabled = Boolean(preset.shadows);
-        renderer.shadowMap.needsUpdate = true;
 
-        if (Math.abs(camera.far - preset.cameraFar) > 1.0) {
-            camera.far = preset.cameraFar;
+        renderer.shadowMap.enabled = activeSettings.shadows;
+        if (activeSettings.shadows) {
+            renderer.shadowMap.autoUpdate = activeSettings.shadowRateHz >= 60;
+            renderer.shadowMap.needsUpdate = true;
+            shadowUpdateTimer = 0.0;
+        } else {
+            renderer.shadowMap.autoUpdate = false;
+        }
+
+        if (Math.abs(camera.far - activeSettings.cameraFar) > 1.0) {
+            camera.far = activeSettings.cameraFar;
             camera.updateProjectionMatrix();
         }
 
         if (post && typeof post.setQuality === 'function') {
-            post.setQuality(preset);
+            post.setQuality(activeSettings);
         }
         post.resize(w, h);
 
         if (env && typeof env.setQuality === 'function') {
-            env.setQuality(preset);
+            env.setQuality(activeSettings);
         }
         if (carEntity && typeof carEntity.setQuality === 'function') {
-            carEntity.setQuality(preset);
+            carEntity.setQuality(activeSettings);
+        }
+        if (aiRacers && typeof aiRacers.setQuality === 'function') {
+            aiRacers.setQuality(activeSettings);
         }
 
         SimBus.setState({
@@ -526,10 +694,73 @@ export async function init() {
             graphicsTier: activeGraphicsTier
         });
 
+        if (persist) {
+            persistSettings(activeSettings);
+        }
+        if (hud && typeof hud.syncSettingsUI === 'function') {
+            hud.syncSettingsUI(activeSettings, getHardwareSnapshot());
+        }
+
         if (announce) {
-            const label = activeGraphicsMode === 'auto' ? `AUTO (${preset.label})` : preset.label;
+            const pLbl = GRAPHICS_PRESETS[activeGraphicsTier]?.label || String(activeGraphicsTier).toUpperCase();
+            const label = activeGraphicsMode === 'auto'
+                ? `AUTO (${pLbl})`
+                : (activeGraphicsMode === 'custom' ? 'CUSTOM' : pLbl);
             hud.showBanner(`GRAPHICS QUALITY: ${label}`, '#38bdf8', 1.5);
         }
+    }
+
+    function updateSettings(patch) {
+        if (!patch || typeof patch !== 'object') return activeSettings;
+        const nextMode = typeof patch.mode === 'string' ? patch.mode : 'custom';
+        const merged = {
+            ...activeSettings,
+            ...patch,
+            mode: nextMode
+        };
+        if (typeof patch.shadowSize === 'number') {
+            merged.shadowMapSize = patch.shadowSize;
+            merged.shadows = patch.shadowSize >= 256;
+        } else if (typeof patch.shadowMapSize === 'number') {
+            merged.shadowSize = patch.shadowMapSize;
+            merged.shadows = patch.shadowMapSize >= 256;
+        }
+        if (patch.shadows === false) {
+            merged.shadowSize = 0;
+            merged.shadowMapSize = 0;
+        } else if (patch.shadows === true && (merged.shadowSize || 0) < 256) {
+            merged.shadowSize = 1024;
+            merged.shadowMapSize = 1024;
+        }
+        autoWinFrames = 0;
+        autoWinTime = 0.0;
+        lowFpsStreak = 0;
+        highFpsStreak = 0;
+        applySettings(merged, { announce: false, persist: true });
+        return activeSettings;
+    }
+
+    function applyGpuPreference(pref) {
+        const cleanPref = pref === 'low-power' ? 'low-power' : 'high-performance';
+        const toSave = { ...activeSettings, gpuPreference: cleanPref };
+        persistSettings(toSave);
+        try {
+            const url = new URL(window.location.href);
+            url.searchParams.set('gpu', cleanPref);
+            window.location.href = url.toString();
+        } catch {
+            window.location.reload();
+        }
+    }
+
+    function applyGraphicsQuality(tierKey, modeKey = activeGraphicsMode, customDpr = null, announce = false) {
+        const resolvedTier = GRAPHICS_PRESETS[tierKey] ? tierKey : 'medium';
+        const resolvedMode = QUALITY_CYCLE.includes(modeKey) ? modeKey : 'auto';
+        const next = buildSettingsFromPreset(resolvedTier, resolvedMode, activeGpuPreference);
+        if (typeof customDpr === 'number') {
+            next.dpr = clamp(customDpr, next.minDpr, next.maxDpr);
+        }
+        applySettings(next, { announce, persist: resolvedMode !== 'auto' || announce });
     }
 
     function setGraphicsQuality(modeOrTier) {
@@ -540,19 +771,20 @@ export async function init() {
         autoWinTime = 0.0;
         lowFpsStreak = 0;
         highFpsStreak = 0;
-        try {
-            window.localStorage?.setItem(QUALITY_STORAGE_KEY, key);
-        } catch {
-            // Ignore private-browsing storage errors
-        }
         if (key === 'auto') {
-            applyGraphicsQuality(classifyHardwareTier(webglAdapterLabel), 'auto', null, true);
+            const next = buildSettingsFromPreset(classifyHardwareTier(webglAdapterLabel), 'auto', activeGpuPreference);
+            applySettings(next, { announce: true, persist: true });
         } else {
-            applyGraphicsQuality(key, key, null, true);
+            const next = buildSettingsFromPreset(key, key, activeGpuPreference);
+            applySettings(next, { announce: true, persist: true });
         }
     }
 
     function cycleGraphicsQuality() {
+        if (hud && typeof hud.openSettings === 'function') {
+            hud.openSettings(!hud.isSettingsOpen());
+            return;
+        }
         const idx = QUALITY_CYCLE.indexOf(activeGraphicsMode);
         const next = QUALITY_CYCLE[(idx + 1) % QUALITY_CYCLE.length];
         setGraphicsQuality(next);
@@ -770,6 +1002,9 @@ export async function init() {
 
     window.addEventListener('keydown', (e) => {
         unlockAudio();
+        if (hud && typeof hud.isSettingsOpen === 'function' && hud.isSettingsOpen()) {
+            return;
+        }
         const code = e.code;
         const key = (e.key || '').toLowerCase();
 
@@ -1098,6 +1333,7 @@ export async function init() {
 
     let totalTimeSec = 0.0;
     let lastPerfMs = performance.now();
+    let lastRenderedMs = lastPerfMs;
     let smokeEmitTimer = 0.0;
     let gravelEmitTimer = 0.0;
     let footstepTimer = 0.25;
@@ -1106,8 +1342,6 @@ export async function init() {
     let prevDrivingThrottle = 0.0;
     let bovCooldown = 0.0;
     let prevManualMode = physics.state.manualMode;
-    let smokeFps = 60.0;
-    let rawFrameMs = 16.67;
 
     function syncActiveKeys() {
         for (const k of Object.keys(physicalKeys)) {
@@ -1129,8 +1363,27 @@ export async function init() {
     }
 
     function stepFrame(nowMs) {
-        const rawDt = Math.max(0.0005, (nowMs - lastPerfMs) / 1000.0);
+        // 0. Zero-power background tab skip
+        if (typeof document !== 'undefined' && document.hidden) {
+            lastPerfMs = nowMs;
+            lastRenderedMs = nowMs;
+            requestAnimationFrame(stepFrame);
+            return;
+        }
+
+        // 0B. Configurable FPS Cap Pacing (slashes GPU/CPU power & fan noise!)
+        const fpsCap = activeSettings ? activeSettings.fpsCap : 0;
+        if (fpsCap > 0) {
+            const minFrameMs = (1000.0 / fpsCap) - 1.5;
+            if ((nowMs - lastRenderedMs) < minFrameMs) {
+                requestAnimationFrame(stepFrame);
+                return;
+            }
+        }
+
+        const rawDt = Math.max(0.0005, (nowMs - lastRenderedMs) / 1000.0);
         lastPerfMs = nowMs;
+        lastRenderedMs = nowMs;
         const dt = Math.min(rawDt, 0.05);
         totalTimeSec += dt;
         smokeFps += ((1.0 / rawDt) - smokeFps) * expAlpha(6.0, dt);
@@ -1227,9 +1480,19 @@ export async function init() {
             updateFreeRoamProgress(dt, physics.state.surface.arcDist);
         }
 
-        // 3. Car, Seated Driver IK & Engine Bay Visuals
+        // 3. Car, Seated Driver IK (throttled to 20Hz in Eco outside cockpit) & Engine Bay Visuals
         const hideHead = (playerMode === 'driving' && cameraMode === 'cockpit');
-        charSys.updateSeatedDriverIK(dt, physics.state.steerAngle, hideHead, physics.state.latG, physics.state.throttle);
+        const ecoIk = activeSettings && activeSettings.cpuMode === 'eco' && !hideHead;
+        if (ecoIk) {
+            driverIkTimer += dt;
+            if (driverIkTimer >= 0.05) {
+                charSys.updateSeatedDriverIK(driverIkTimer, physics.state.steerAngle, hideHead, physics.state.latG, physics.state.throttle);
+                driverIkTimer = 0.0;
+            }
+        } else {
+            driverIkTimer = 0.0;
+            charSys.updateSeatedDriverIK(dt, physics.state.steerAngle, hideHead, physics.state.latG, physics.state.throttle);
+        }
 
         const isSliding = Boolean(
             physics.state.isSliding ||
@@ -1361,6 +1624,15 @@ export async function init() {
         }
         hud.update(physics.state, _hudSimState, aiRacers.racers);
 
+        // 7B. Shadow Map Update Cadence Throttling (20Hz / 30Hz saves 50-67% shadow GPU cost!)
+        if (activeSettings && activeSettings.shadows && activeSettings.shadowRateHz < 60) {
+            shadowUpdateTimer += rawDt;
+            if (shadowUpdateTimer >= (1.0 / activeSettings.shadowRateHz)) {
+                shadowUpdateTimer = 0.0;
+                renderer.shadowMap.needsUpdate = true;
+            }
+        }
+
         // 8. Post-Processing Render
         post.render(dt, {
             speedKmh: physics.state.speedKmh,
@@ -1370,45 +1642,52 @@ export async function init() {
             weather: busState.weather
         });
 
-        // 9. Live Adaptive Auto-Scaler (keeps gameplay smooth across any GPU/CPU)
-        if (activeGraphicsMode === 'auto' && totalTimeSec > 3.5 && (typeof document === 'undefined' || !document.hidden)) {
+        // 9. Live Adaptive Auto-Scaler (FPS-cap aware & paused while Settings modal is open)
+        const allowDynamicScale = activeSettings && (activeSettings.mode === 'auto' || activeSettings.dynamicRes);
+        const modalPaused = hud && typeof hud.isSettingsOpen === 'function' && hud.isSettingsOpen();
+        if (allowDynamicScale && !modalPaused && totalTimeSec > 3.5 && (typeof document === 'undefined' || !document.hidden)) {
             autoWinFrames += 1;
             autoWinTime += rawDt;
             if (autoWinTime >= 2.5) {
                 const winFps = autoWinFrames / Math.max(0.001, autoWinTime);
                 autoWinFrames = 0;
                 autoWinTime = 0.0;
+                const targetFps = (activeSettings.fpsCap > 0) ? Math.min(60, activeSettings.fpsCap) : 60;
+                const hardLow = targetFps * 0.58;
+                const softLow = targetFps * 0.78;
+                const recoverHigh = targetFps * 0.94;
                 const curPreset = GRAPHICS_PRESETS[activeGraphicsTier] || GRAPHICS_PRESETS.medium;
                 const curIdx = TIER_ORDER.indexOf(activeGraphicsTier);
 
-                if (winFps < 34) {
+                if (winFps < hardLow) {
                     lowFpsStreak = 0;
                     highFpsStreak = 0;
-                    if (curIdx > 0) {
+                    if (activeSettings.mode === 'auto' && curIdx > 0) {
                         autoFailedTiers.add(activeGraphicsTier);
                         applyGraphicsQuality(TIER_ORDER[curIdx - 1], 'auto', null, false);
-                    } else if (activeDprCap > curPreset.minDpr + 0.02) {
-                        applyGraphicsQuality(activeGraphicsTier, 'auto', activeDprCap - 0.12, false);
+                    } else if (activeSettings.dpr > 0.52) {
+                        applySettings({ ...activeSettings, dpr: clamp(activeSettings.dpr - 0.10, 0.5, 1.5) }, { announce: false, persist: false });
                     }
-                } else if (winFps < 46) {
+                } else if (winFps < softLow) {
                     highFpsStreak = 0;
                     lowFpsStreak += 1;
                     if (lowFpsStreak >= 2) {
                         lowFpsStreak = 0;
-                        if (activeDprCap > curPreset.minDpr + 0.02) {
-                            applyGraphicsQuality(activeGraphicsTier, 'auto', activeDprCap - 0.12, false);
-                        } else if (curIdx > 0) {
+                        if (activeSettings.dpr > Math.max(0.5, curPreset.minDpr) + 0.02) {
+                            applySettings({ ...activeSettings, dpr: clamp(activeSettings.dpr - 0.10, 0.5, 1.5) }, { announce: false, persist: false });
+                        } else if (activeSettings.mode === 'auto' && curIdx > 0) {
                             autoFailedTiers.add(activeGraphicsTier);
                             applyGraphicsQuality(TIER_ORDER[curIdx - 1], 'auto', null, false);
                         }
                     }
-                } else if (winFps >= 57) {
+                } else if (winFps >= recoverHigh) {
                     lowFpsStreak = 0;
                     highFpsStreak += 1;
                     if (highFpsStreak >= 3) {
                         highFpsStreak = 0;
-                        if (activeDprCap < curPreset.maxDpr - 0.02) {
-                            applyGraphicsQuality(activeGraphicsTier, 'auto', activeDprCap + 0.08, false);
+                        const maxGoal = activeSettings.mode === 'auto' ? curPreset.maxDpr : 1.0;
+                        if (activeSettings.dpr < maxGoal - 0.02) {
+                            applySettings({ ...activeSettings, dpr: clamp(activeSettings.dpr + 0.08, 0.5, maxGoal) }, { announce: false, persist: false });
                         }
                     }
                 } else {
@@ -1525,7 +1804,11 @@ export async function init() {
                     mode: activeGraphicsMode,
                     tier: activeGraphicsTier,
                     dpr: Number(renderer.getPixelRatio().toFixed(2)),
-                    postMode: (post && typeof post.getPostMode === 'function') ? post.getPostMode() : 'full'
+                    postMode: (post && typeof post.getPostMode === 'function') ? post.getPostMode() : 'full',
+                    fpsCap: activeSettings ? activeSettings.fpsCap : 60,
+                    aiCount: aiRacers && typeof aiRacers.getActiveCount === 'function' ? aiRacers.getActiveCount() : 4,
+                    gpuPreference: activeGpuPreference,
+                    settings: { ...activeSettings }
                 }
             };
         },
@@ -1534,6 +1817,9 @@ export async function init() {
         setDriveMode: (d) => setDriveMode(d),
         setCarColor: (c) => setCarColor(c),
         setGraphicsQuality: (q) => setGraphicsQuality(q),
+        getSettings: () => ({ ...activeSettings }),
+        setSettings: (patch) => updateSettings(patch),
+        openSettings: (open) => hud.openSettings(open),
         toggleHood: (open) => toggleHood(open),
         togglePlayerMode: () => togglePlayerMode(),
         startRace: (opts) => startRace(opts),
@@ -1560,6 +1846,7 @@ export async function init() {
     });
 
     lastPerfMs = performance.now();
+    lastRenderedMs = lastPerfMs;
     requestAnimationFrame(stepFrame);
     return simHandle;
 }

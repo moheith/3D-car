@@ -15,6 +15,7 @@ import { GLTFLoader } from '../lib/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from '../lib/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from '../lib/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneHierarchy } from '../lib/addons/utils/SkeletonUtils.js';
+import { mergeGeometries } from '../lib/addons/utils/BufferGeometryUtils.js';
 import {
     CIRCUIT_CONSTANTS,
     VEHICLE_SPECS,
@@ -494,6 +495,9 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
     });
 
     // Zero-GC dynamic obstacle export pool for physics.js
+    let activeRacerCount = racers.length;
+    let aiShadowsEnabled = true;
+
     const _obstaclePool = racers.map((r) => ({
         id: r.id,
         x: r.x,
@@ -502,9 +506,11 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         vz: 0,
         radius: r.radius
     }));
+    const _activeObstacles = [];
 
     function syncObstaclePool() {
-        for (let i = 0; i < racers.length; i++) {
+        _activeObstacles.length = 0;
+        for (let i = 0; i < activeRacerCount; i++) {
             const r = racers[i];
             const obs = _obstaclePool[i];
             obs.x = r.x;
@@ -512,8 +518,32 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             obs.vx = r.vx;
             obs.vz = r.vz;
             obs.radius = r.radius;
+            _activeObstacles.push(obs);
         }
-        return _obstaclePool;
+        return _activeObstacles;
+    }
+
+    function setActiveCount(count) {
+        const next = Math.max(0, Math.min(racers.length, Math.round(typeof count === 'number' ? count : racers.length)));
+        activeRacerCount = next;
+        for (let i = 0; i < racers.length; i++) {
+            racers[i].root.visible = (i < activeRacerCount);
+        }
+    }
+
+    function setQuality(cfg) {
+        if (!cfg || typeof cfg !== 'object') return;
+        if (typeof cfg.aiCount === 'number') {
+            setActiveCount(cfg.aiCount);
+        }
+        if (typeof cfg.shadows === 'boolean' || typeof cfg.shadowSize === 'number') {
+            aiShadowsEnabled = typeof cfg.shadowSize === 'number' ? (cfg.shadowSize > 0) : Boolean(cfg.shadows);
+            if (!aiShadowsEnabled) {
+                for (let i = 0; i < racers.length; i++) {
+                    if (racers[i].bodyMesh) racers[i].bodyMesh.castShadow = false;
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -525,13 +555,15 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         }
         clonedScene.name = `aiModel_${racer.id}`;
 
+        racer.bodyMesh = null;
         clonedScene.traverse((node) => {
             if (!node.isMesh) return;
-            node.castShadow = true;
-            node.receiveShadow = true;
             const n = node.name;
+            node.castShadow = (n === 'body') && aiShadowsEnabled;
+            node.receiveShadow = true;
             if (n === 'body') {
                 node.material = racer.materials.paint;
+                racer.bodyMesh = node;
             } else if (n === 'glass') {
                 node.material = matSharedGlass;
             } else if (n === 'chrome') {
@@ -593,6 +625,52 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             }
             if (wheelNode.parent) wheelNode.parent.remove(wheelNode);
         }
+
+        // Merge static chassis sub-meshes sharing identical materials per AI rival (slashes AI draw calls ~50%!)
+        try {
+            clonedScene.updateMatrixWorld(true);
+            const invRoot = new THREE.Matrix4().copy(clonedScene.matrixWorld).invert();
+            const buckets = new Map();
+            clonedScene.traverse((node) => {
+                if (!node.isMesh || !node.geometry || Array.isArray(node.material)) return;
+                if (node === racer.bodyMesh) return;
+                const key = node.material.uuid;
+                if (!buckets.has(key)) buckets.set(key, { mat: node.material, nodes: [] });
+                buckets.get(key).nodes.push(node);
+            });
+            for (const b of buckets.values()) {
+                if (b.nodes.length < 2) continue;
+                const allHaveUv = b.nodes.every((n) => Boolean(n.geometry.getAttribute('uv')));
+                const geos = [];
+                for (const n of b.nodes) {
+                    const g = n.geometry.index ? n.geometry.toNonIndexed() : n.geometry.clone();
+                    if (!g.getAttribute('normal')) g.computeVertexNormals();
+                    const relMat = new THREE.Matrix4().multiplyMatrices(invRoot, n.matrixWorld);
+                    g.applyMatrix4(relMat);
+                    for (const attrName of Object.keys(g.attributes)) {
+                        if (attrName !== 'position' && attrName !== 'normal' && !(allHaveUv && attrName === 'uv')) {
+                            g.deleteAttribute(attrName);
+                        }
+                    }
+                    geos.push(g);
+                }
+                const merged = mergeGeometries(geos, false);
+                for (const g of geos) g.dispose();
+                if (merged) {
+                    const m = new THREE.Mesh(merged, b.mat);
+                    m.name = `aiMerged_${racer.id}_${b.mat.name || 'mat'}`;
+                    m.castShadow = false;
+                    m.receiveShadow = true;
+                    clonedScene.add(m);
+                    for (const n of b.nodes) {
+                        if (n.parent) n.parent.remove(n);
+                    }
+                }
+            }
+        } catch {
+            // Preserve original child hierarchy on fallback
+        }
+        racer.root.visible = (racer.index < activeRacerCount);
     }
 
     /**
@@ -1294,10 +1372,10 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
     }
 
     function resolveFleetCollisionsAndGround(dt, playerState) {
-        // Pairwise rival-to-rival separation
-        for (let i = 0; i < racers.length; i++) {
+        // Pairwise rival-to-rival separation (active rivals only)
+        for (let i = 0; i < activeRacerCount; i++) {
             const a = racers[i];
-            for (let j = i + 1; j < racers.length; j++) {
+            for (let j = i + 1; j < activeRacerCount; j++) {
                 const b = racers[j];
                 const dx = b.x - a.x;
                 const dz = b.z - a.z;
@@ -1328,8 +1406,17 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         const playerActive = playerState && typeof playerState.x === 'number' && typeof playerState.z === 'number' && !playerState.isWalking;
         const pRad = playerActive ? (playerState.radius || CIRCUIT_CONSTANTS.CAR_COLLISION_RADIUS) : 0;
 
-        for (let i = 0; i < racers.length; i++) {
+        for (let i = 0; i < activeRacerCount; i++) {
             const r = racers[i];
+            if (r.bodyMesh) {
+                if (aiShadowsEnabled && playerState && typeof playerState.x === 'number') {
+                    const sdx = r.x - playerState.x;
+                    const sdz = r.z - playerState.z;
+                    r.bodyMesh.castShadow = (sdx * sdx + sdz * sdz) < 3025.0; // 55m shadow radius
+                } else {
+                    r.bodyMesh.castShadow = aiShadowsEnabled;
+                }
+            }
             if (playerActive) {
                 const dx = r.x - playerState.x;
                 const dz = r.z - playerState.z;
@@ -1411,7 +1498,7 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             : playerTracker.lap;
 
         const entries = [];
-        for (let i = 0; i < racers.length; i++) {
+        for (let i = 0; i < activeRacerCount; i++) {
             const r = racers[i];
             entries.push({
                 id: r.id,
@@ -1527,8 +1614,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             updateEntityLapProgress(playerTracker, prevPArc, pSurf.arcDist, true);
         }
 
-        // Update all 4 AI rivals
-        for (let i = 0; i < racers.length; i++) {
+        // Update active AI rivals only (skip inactive cars completely to save CPU + GPU!)
+        for (let i = 0; i < activeRacerCount; i++) {
             updateRacerAI(racers[i], safeDt, playerState, gripMult, headlightsOn);
         }
 
@@ -1586,6 +1673,9 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         getStandingRows,
         stepRaceSequence,
         setHeadlights,
+        setActiveCount,
+        setQuality,
+        getActiveCount: () => activeRacerCount,
         getObstacleList: syncObstaclePool,
         startRace,
         startFreeRoam,

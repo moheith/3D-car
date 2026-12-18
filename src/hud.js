@@ -927,6 +927,292 @@ const HUD_CSS = `
     #apex-tacho-cluster { width: 382px; padding: 8px 10px; }
     .apex-tacho-grid { grid-template-columns: 120px 1fr 54px; gap: 8px; }
 }
+
+/* Granular Motorsport Graphics, CPU & GPU Settings Modal */
+#apex-settings-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 340;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(6, 8, 13, 0.72);
+    backdrop-filter: blur(4px);
+    pointer-events: auto;
+    padding: 16px;
+}
+
+#apex-settings-modal {
+    width: min(760px, 100%);
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    background: rgba(13, 16, 22, 0.97);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    color: var(--apex-text);
+    font-family: var(--apex-font-sans);
+}
+
+.apex-set-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-bottom: 1px solid var(--apex-border);
+    padding-bottom: 9px;
+}
+
+.apex-set-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.apex-set-title {
+    font-family: var(--apex-font-mono);
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 1px;
+    color: var(--apex-text);
+}
+
+.apex-set-badge {
+    font-family: var(--apex-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 3px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.42);
+    color: #7dd3fc;
+}
+
+.apex-set-presets {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 7px 9px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--apex-border);
+    border-radius: 6px;
+}
+
+.apex-set-preset-lbl {
+    font-family: var(--apex-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--apex-muted);
+    letter-spacing: 0.8px;
+    margin-right: 4px;
+}
+
+.apex-set-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+
+@media (max-width: 720px) {
+    .apex-set-grid { grid-template-columns: 1fr; }
+}
+
+.apex-set-col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 11px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid var(--apex-border);
+    border-radius: 6px;
+}
+
+.apex-set-col-title {
+    font-family: var(--apex-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 1px;
+    color: var(--apex-red);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding-bottom: 5px;
+}
+
+.apex-set-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.apex-set-row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: #cbd5e1;
+    font-weight: 600;
+}
+
+.apex-set-val {
+    font-family: var(--apex-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: #7dd3fc;
+}
+
+.apex-set-val.eco {
+    color: #34d399;
+}
+
+.apex-seg-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.apex-seg-btn {
+    flex: 1 1 auto;
+    min-width: 42px;
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--apex-muted);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 4px;
+    padding: 4px 7px;
+    font-family: var(--apex-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: center;
+    transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.apex-seg-btn:hover {
+    color: var(--apex-text);
+    background: rgba(255, 255, 255, 0.09);
+}
+
+.apex-seg-btn.active {
+    background: rgba(220, 38, 38, 0.24);
+    border-color: rgba(220, 38, 38, 0.85);
+    color: #ffffff;
+}
+
+.apex-seg-btn.active-sky {
+    background: rgba(56, 189, 248, 0.22);
+    border-color: rgba(56, 189, 248, 0.80);
+    color: #e0f2fe;
+}
+
+.apex-seg-btn.active-emerald {
+    background: rgba(16, 185, 129, 0.22);
+    border-color: rgba(16, 185, 129, 0.80);
+    color: #d1fae5;
+}
+
+.apex-seg-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.apex-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.apex-slider {
+    flex: 1;
+    accent-color: var(--apex-red);
+    cursor: pointer;
+    height: 4px;
+}
+
+.apex-gpu-box {
+    margin-top: 2px;
+    padding: 8px 9px;
+    background: rgba(15, 23, 42, 0.65);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    border-radius: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.apex-gpu-apply-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.apex-gpu-note {
+    font-size: 9.5px;
+    line-height: 1.35;
+    color: var(--apex-muted);
+}
+
+.apex-btn-apply-gpu {
+    background: rgba(245, 158, 11, 0.20);
+    border: 1px solid rgba(245, 158, 11, 0.72);
+    color: #fde68a;
+    border-radius: 4px;
+    padding: 4px 9px;
+    font-family: var(--apex-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.apex-btn-apply-gpu:hover {
+    background: rgba(245, 158, 11, 0.34);
+}
+
+.apex-btn-apply-gpu.pending {
+    background: rgba(220, 38, 38, 0.85);
+    border-color: #ef4444;
+    color: #ffffff;
+}
+
+.apex-set-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    border-top: 1px solid var(--apex-border);
+    padding-top: 9px;
+}
+
+.apex-hw-strip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-family: var(--apex-font-mono);
+    font-size: 10px;
+    color: var(--apex-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.apex-hw-chip {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 3px;
+    padding: 2px 6px;
+    color: #cbd5e1;
+}
+
+.apex-set-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
 `;
 
 /**
@@ -942,16 +1228,24 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
 
     const bounds = computeMinimapBounds();
     let minimapBgCanvas = null;
+    let minimapCtx = null;
+    let minimapTimer = 0.06;
     let playerMode = 'driving';
     let helpOpen = false;
+    let settingsOpen = false;
     let bannerTimer = 0.0;
     let hideTimer = null;
     let lastStandingRows = [];
+    let standingsSig = '';
+    let dockSig = '';
     let oilTempC = 88.0;
     let coolantTempC = 84.0;
     let boostBarSmooth = 0.0;
     let fpsUiTimer = 0.25;
     let cachedGpuRaw = '';
+    let activeGpuPref = 'high-performance';
+    let pendingGpuPref = 'high-performance';
+    let lastSyncedSettings = null;
     const uiCache = Object.create(null);
     let destroyed = false;
 
@@ -1168,6 +1462,18 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
 
         const standingsList = el('div', { id: 'apex-standings-list' });
         standingsList.style.display = 'none';
+        els.standingRows = [];
+        for (let i = 0; i < 5; i++) {
+            const rowEl = el('div', { className: 'apex-standing-row' });
+            const posEl = el('span', {}, `P${i + 1}`);
+            const pipEl = el('span', { className: 'apex-standing-pip', style: 'background:#94a3b8' });
+            const nameEl = el('span', { className: 'apex-standing-name' }, '');
+            const gapEl = el('span', { className: 'apex-standing-gap' }, '');
+            rowEl.append(posEl, pipEl, nameEl, gapEl);
+            rowEl.style.display = 'none';
+            standingsList.appendChild(rowEl);
+            els.standingRows.push({ rowEl, posEl, pipEl, nameEl, gapEl });
+        }
         raceCard.append(raceTop, timingGrid, standingsList);
         root.appendChild(raceCard);
 
@@ -1324,10 +1630,10 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             type: 'button',
             className: 'apex-quality-btn',
             id: 'apex-quality-btn',
-            title: 'Click to switch Graphics Quality (AUTO adjusts live for any GPU/CPU)'
-        }, 'AUTO • HIGH');
+            title: 'Open Graphics, CPU & GPU Settings (custom presets, resolution, shadows, FPS cap, GPU selector)'
+        }, '⚙ AUTO • HIGH');
         qualityBtn.addEventListener('click', () => {
-            if (typeof cb.onCycleQuality === 'function') cb.onCycleQuality();
+            openSettings(!settingsOpen);
         });
         perfPill.append(fpsVal, perfSep1, frameMsVal, perfSep2, gpuBadge, perfSep3, qualityBtn);
         root.appendChild(perfPill);
@@ -1617,7 +1923,447 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         root.appendChild(helpModal);
         els.helpModal = helpModal;
 
+        // 9. Granular Graphics, CPU & GPU Settings Modal
+        const settingsBackdrop = el('div', { id: 'apex-settings-backdrop' });
+        const settingsModal = el('div', { id: 'apex-settings-modal', role: 'dialog', 'aria-label': 'Graphics, CPU and GPU Settings' });
+        settingsBackdrop.addEventListener('click', (e) => {
+            if (e.target === settingsBackdrop) openSettings(false);
+        });
+
+        const setHead = el('div', { className: 'apex-set-head' });
+        const setTitleWrap = el('div', { className: 'apex-set-title-wrap' });
+        setTitleWrap.appendChild(el('span', { className: 'apex-set-title' }, 'GRAPHICS, CPU & GPU SETTINGS'));
+        const setModeBadge = el('span', { className: 'apex-set-badge', id: 'apex-set-mode-badge' }, 'AUTO • HIGH');
+        setTitleWrap.appendChild(setModeBadge);
+        const setCloseTop = el('button', { type: 'button', className: 'apex-btn', id: 'apex-set-close-top' }, '✕ CLOSE');
+        setCloseTop.addEventListener('click', () => openSettings(false));
+        setHead.append(setTitleWrap, setCloseTop);
+
+        // Preset Quick-Select Row
+        const presetBar = el('div', { className: 'apex-set-presets' });
+        presetBar.appendChild(el('span', { className: 'apex-set-preset-lbl' }, 'PRESET:'));
+        const presetDefs = [
+            ['auto', 'AUTO'],
+            ['potato', 'POTATO'],
+            ['low', 'LOW'],
+            ['medium', 'MED'],
+            ['high', 'HIGH'],
+            ['ultra', 'ULTRA']
+        ];
+        els.presetBtns = {};
+        for (const [pKey, pLabel] of presetDefs) {
+            const pb = el('button', {
+                type: 'button',
+                className: 'apex-seg-btn',
+                id: `apex-preset-${pKey}`,
+                'data-preset': pKey
+            }, pLabel);
+            pb.addEventListener('click', () => {
+                if (typeof cb.onSelectPreset === 'function') cb.onSelectPreset(pKey);
+            });
+            els.presetBtns[pKey] = pb;
+            presetBar.appendChild(pb);
+        }
+
+        const setGrid = el('div', { className: 'apex-set-grid' });
+
+        // Helper builders for segmented controls & toggles
+        const makeSegRow = (label, options, onPick, initValText = '') => {
+            const row = el('div', { className: 'apex-set-row' });
+            const head = el('div', { className: 'apex-set-row-head' });
+            head.appendChild(el('span', {}, label));
+            const valEl = el('span', { className: 'apex-set-val' }, initValText);
+            head.appendChild(valEl);
+            const grp = el('div', { className: 'apex-seg-group' });
+            const btns = [];
+            for (const opt of options) {
+                const b = el('button', { type: 'button', className: 'apex-seg-btn', 'data-val': String(opt.val) }, opt.label);
+                b.addEventListener('click', () => onPick(opt.val));
+                grp.appendChild(b);
+                btns.push({ val: opt.val, btn: b });
+            }
+            row.append(head, grp);
+            return { row, valEl, btns };
+        };
+
+        const emitPatch = (patch) => {
+            if (typeof cb.onSettingsChange === 'function') cb.onSettingsChange(patch);
+        };
+
+        // LEFT COLUMN: GRAPHICS & RENDERING
+        const gfxCol = el('div', { className: 'apex-set-col' });
+        gfxCol.appendChild(el('div', { className: 'apex-set-col-title' }, 'GRAPHICS & RENDERING'));
+
+        // Resolution Scale slider + Dynamic Auto-Scale toggle
+        const resRow = el('div', { className: 'apex-set-row' });
+        const resHead = el('div', { className: 'apex-set-row-head' });
+        resHead.appendChild(el('span', {}, 'Resolution Scale'));
+        const resVal = el('span', { className: 'apex-set-val', id: 'apex-set-res-val' }, '100%');
+        resHead.appendChild(resVal);
+        const resSliderWrap = el('div', { className: 'apex-slider-row' });
+        const resSlider = el('input', {
+            type: 'range',
+            className: 'apex-slider',
+            id: 'apex-set-res-slider',
+            min: '50',
+            max: '150',
+            step: '5',
+            value: '100'
+        });
+        resSlider.addEventListener('input', () => {
+            const pct = Number(resSlider.value) || 100;
+            resVal.textContent = `${pct}%`;
+            emitPatch({ dpr: pct / 100, dynamicRes: false });
+        });
+        const dynResBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-set-dynres', style: 'flex:0 0 auto;padding:3px 7px;' }, 'AUTO DPR');
+        dynResBtn.addEventListener('click', () => {
+            const next = !(lastSyncedSettings && lastSyncedSettings.dynamicRes);
+            emitPatch({ dynamicRes: next });
+        });
+        resSliderWrap.append(resSlider, dynResBtn);
+        resRow.append(resHead, resSliderWrap);
+
+        // Post-Processing toggles
+        const postRow = el('div', { className: 'apex-set-row' });
+        const postHead = el('div', { className: 'apex-set-row-head' });
+        postHead.appendChild(el('span', {}, 'Post-Processing'));
+        const postVal = el('span', { className: 'apex-set-val', id: 'apex-set-post-val' }, 'POST FX');
+        postHead.appendChild(postVal);
+        const postGrp = el('div', { className: 'apex-seg-group' });
+        const bloomBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-set-bloom' }, 'BLOOM');
+        const smaaBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-set-smaa' }, 'SMAA');
+        const speedFxBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-set-speedfx' }, 'SPEED FX');
+        bloomBtn.addEventListener('click', () => emitPatch({ bloom: !(lastSyncedSettings && lastSyncedSettings.bloom) }));
+        smaaBtn.addEventListener('click', () => emitPatch({ smaa: !(lastSyncedSettings && lastSyncedSettings.smaa) }));
+        speedFxBtn.addEventListener('click', () => emitPatch({ speedFx: !(lastSyncedSettings && lastSyncedSettings.speedFx) }));
+        postGrp.append(bloomBtn, smaaBtn, speedFxBtn);
+        postRow.append(postHead, postGrp);
+
+        // Shadows Resolution
+        const shadowCtrl = makeSegRow('Shadow Map', [
+            { val: 0, label: 'OFF' },
+            { val: 512, label: '512' },
+            { val: 1024, label: '1024' },
+            { val: 1536, label: '1536' },
+            { val: 2048, label: '2048' }
+        ], (v) => emitPatch({ shadows: v > 0, shadowSize: v, shadowMapSize: v }), '1024');
+
+        // Shadow Update Rate
+        const shadowRateCtrl = makeSegRow('Shadow Refresh', [
+            { val: 20, label: '20Hz' },
+            { val: 30, label: '30Hz' },
+            { val: 60, label: '60Hz' }
+        ], (v) => emitPatch({ shadowRateHz: v }), '30Hz');
+
+        // Trees Density + Far Trees toggle
+        const treeCtrl = makeSegRow('Trees & Forest', [
+            { val: 0, label: 'OFF' },
+            { val: 0.35, label: '35%' },
+            { val: 0.65, label: '65%' },
+            { val: 1.0, label: '100%' }
+        ], (v) => emitPatch({ treeDensity: v, treeOuterVisible: v >= 0.99 ? Boolean(lastSyncedSettings?.treeOuterVisible) : false }), '100%');
+        const farTreesBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-set-fartrees', style: 'flex:0 0 auto;' }, 'FAR');
+        farTreesBtn.title = 'Toggle distant outer mountain forest rings';
+        farTreesBtn.addEventListener('click', () => emitPatch({ treeOuterVisible: !(lastSyncedSettings && lastSyncedSettings.treeOuterVisible) }));
+        treeCtrl.row.lastChild.appendChild(farTreesBtn);
+
+        // Crowd Density
+        const crowdCtrl = makeSegRow('Trackside Crowd', [
+            { val: 0, label: 'OFF' },
+            { val: 0.30, label: '30%' },
+            { val: 0.65, label: '65%' },
+            { val: 1.0, label: '100%' }
+        ], (v) => emitPatch({ crowdDensity: v, crowdDrawDist: v <= 0 ? 0 : (v < 0.5 ? 110 : (v < 0.8 ? 165 : 220)) }), '100%');
+
+        // Rain & View Distance
+        const rainCtrl = makeSegRow('Rain Streaks', [
+            { val: 0.25, label: 'LOW' },
+            { val: 0.55, label: 'MED' },
+            { val: 1.0, label: 'HIGH' }
+        ], (v) => emitPatch({ rainScale: v }), 'HIGH');
+
+        const farCtrl = makeSegRow('View Distance', [
+            { val: 850, label: '850m' },
+            { val: 1200, label: '1200m' },
+            { val: 1600, label: '1600m' },
+            { val: 2200, label: '2200m' }
+        ], (v) => emitPatch({ cameraFar: v }), '1600m');
+
+        gfxCol.append(resRow, postRow, shadowCtrl.row, shadowRateCtrl.row, treeCtrl.row, crowdCtrl.row, rainCtrl.row, farCtrl.row);
+
+        // RIGHT COLUMN: CPU, GPU & POWER SAVING
+        const hwCol = el('div', { className: 'apex-set-col' });
+        hwCol.appendChild(el('div', { className: 'apex-set-col-title' }, 'CPU, GPU & POWER SAVING'));
+
+        const fpsCapCtrl = makeSegRow('FPS Cap (Cool / Quiet)', [
+            { val: 30, label: '30' },
+            { val: 45, label: '45' },
+            { val: 60, label: '60' },
+            { val: 0, label: 'MAX' }
+        ], (v) => emitPatch({ fpsCap: v }), '60 FPS');
+
+        const aiCtrl = makeSegRow('AI Rival Cars', [
+            { val: 0, label: '0 (SOLO)' },
+            { val: 2, label: '2' },
+            { val: 4, label: '4' }
+        ], (v) => emitPatch({ aiCount: v }), '4');
+
+        const cpuCtrl = makeSegRow('CPU Simulation', [
+            { val: 'full', label: 'FULL (60Hz)' },
+            { val: 'eco', label: 'ECO (LOW CPU)' }
+        ], (v) => emitPatch({ cpuMode: v }), 'FULL');
+
+        const cockpitCtrl = makeSegRow('Cockpit Dash Refresh', [
+            { val: 0, label: 'OFF' },
+            { val: 10, label: '10Hz' },
+            { val: 20, label: '20Hz' },
+            { val: 30, label: '30Hz' }
+        ], (v) => emitPatch({ cockpitHudHz: v }), '20Hz');
+
+        // WebGL GPU Selector Box
+        const gpuBox = el('div', { className: 'apex-gpu-box' });
+        const gpuHead = el('div', { className: 'apex-set-row-head' });
+        gpuHead.appendChild(el('span', {}, 'Preferred WebGL GPU'));
+        const gpuPrefVal = el('span', { className: 'apex-set-val', id: 'apex-set-gpupref-val' }, 'HIGH-PERF');
+        gpuHead.appendChild(gpuPrefVal);
+        const gpuGrp = el('div', { className: 'apex-seg-group' });
+        const gpuHighBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-gpu-pref-high' }, 'HIGH-PERF (dGPU)');
+        const gpuLowBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-gpu-pref-low' }, 'LOW-POWER (iGPU)');
+        const updateGpuButtons = () => {
+            gpuHighBtn.classList.toggle('active-emerald', pendingGpuPref === 'high-performance');
+            gpuLowBtn.classList.toggle('active-sky', pendingGpuPref === 'low-power');
+            const dirty = pendingGpuPref !== activeGpuPref;
+            gpuApplyBtn.classList.toggle('pending', dirty);
+            gpuApplyBtn.textContent = dirty ? 'APPLY & RELOAD GPU' : 'RELOAD WITH GPU';
+            gpuPrefVal.textContent = pendingGpuPref === 'low-power' ? 'LOW-POWER' : 'HIGH-PERF';
+        };
+        gpuHighBtn.addEventListener('click', () => {
+            pendingGpuPref = 'high-performance';
+            updateGpuButtons();
+        });
+        gpuLowBtn.addEventListener('click', () => {
+            pendingGpuPref = 'low-power';
+            updateGpuButtons();
+        });
+        gpuGrp.append(gpuHighBtn, gpuLowBtn);
+
+        const gpuApplyRow = el('div', { className: 'apex-gpu-apply-row' });
+        const gpuNote = el('div', { className: 'apex-gpu-note' }, 'Switching WebGL GPU requires a quick reload. On Windows 11 laptops, OS Graphics Settings (Display → Graphics) can override browser choice.');
+        const gpuApplyBtn = el('button', { type: 'button', className: 'apex-btn-apply-gpu', id: 'apex-gpu-apply-btn' }, 'RELOAD WITH GPU');
+        gpuApplyBtn.addEventListener('click', () => {
+            if (typeof cb.onApplyGpuPreference === 'function') {
+                cb.onApplyGpuPreference(pendingGpuPref);
+            }
+        });
+        gpuApplyRow.append(gpuNote, gpuApplyBtn);
+        gpuBox.append(gpuHead, gpuGrp, gpuApplyRow);
+
+        hwCol.append(fpsCapCtrl.row, aiCtrl.row, cpuCtrl.row, cockpitCtrl.row, gpuBox);
+        setGrid.append(gfxCol, hwCol);
+
+        // Footer: Live Hardware & Draw-Call Telemetry + Actions
+        const setFoot = el('div', { className: 'apex-set-foot' });
+        const hwStrip = el('div', { className: 'apex-hw-strip', id: 'apex-hw-strip' });
+        const hwGpuChip = el('span', { className: 'apex-hw-chip', id: 'apex-hw-gpu' }, 'GPU: --');
+        const hwCpuChip = el('span', { className: 'apex-hw-chip', id: 'apex-hw-cpu' }, 'CPU: --');
+        const hwCallsChip = el('span', { className: 'apex-hw-chip', id: 'apex-hw-calls' }, 'CALLS: --');
+        const hwTrisChip = el('span', { className: 'apex-hw-chip', id: 'apex-hw-tris' }, 'TRIS: --');
+        hwStrip.append(hwGpuChip, hwCpuChip, hwCallsChip, hwTrisChip);
+
+        const setActions = el('div', { className: 'apex-set-actions' });
+        const resetAutoBtn = el('button', { type: 'button', className: 'apex-btn', id: 'apex-set-reset-auto' }, 'RESET AUTO');
+        resetAutoBtn.addEventListener('click', () => {
+            if (typeof cb.onSelectPreset === 'function') cb.onSelectPreset('auto');
+        });
+        const doneSetBtn = el('button', { type: 'button', className: 'apex-btn active', id: 'apex-set-done' }, 'DONE');
+        doneSetBtn.addEventListener('click', () => openSettings(false));
+        setActions.append(resetAutoBtn, doneSetBtn);
+        setFoot.append(hwStrip, setActions);
+
+        settingsModal.append(setHead, presetBar, setGrid, setFoot);
+        settingsBackdrop.appendChild(settingsModal);
+        root.appendChild(settingsBackdrop);
+
+        els.settingsBackdrop = settingsBackdrop;
+        els.settingsModal = settingsModal;
+        els.setModeBadge = setModeBadge;
+        els.resSlider = resSlider;
+        els.resVal = resVal;
+        els.dynResBtn = dynResBtn;
+        els.postVal = postVal;
+        els.bloomBtn = bloomBtn;
+        els.smaaBtn = smaaBtn;
+        els.speedFxBtn = speedFxBtn;
+        els.shadowCtrl = shadowCtrl;
+        els.shadowRateCtrl = shadowRateCtrl;
+        els.treeCtrl = treeCtrl;
+        els.farTreesBtn = farTreesBtn;
+        els.crowdCtrl = crowdCtrl;
+        els.rainCtrl = rainCtrl;
+        els.farCtrl = farCtrl;
+        els.fpsCapCtrl = fpsCapCtrl;
+        els.aiCtrl = aiCtrl;
+        els.cpuCtrl = cpuCtrl;
+        els.cockpitCtrl = cockpitCtrl;
+        els.gpuHighBtn = gpuHighBtn;
+        els.gpuLowBtn = gpuLowBtn;
+        els.gpuApplyBtn = gpuApplyBtn;
+        els.gpuPrefVal = gpuPrefVal;
+        els.updateGpuButtons = updateGpuButtons;
+        els.hwGpuChip = hwGpuChip;
+        els.hwCpuChip = hwCpuChip;
+        els.hwCallsChip = hwCallsChip;
+        els.hwTrisChip = hwTrisChip;
+
         doc.body.appendChild(root);
+    }
+
+    function openSettings(open) {
+        settingsOpen = Boolean(open);
+        if (els.settingsBackdrop) {
+            els.settingsBackdrop.style.display = settingsOpen ? 'flex' : 'none';
+        }
+        if (settingsOpen && helpOpen && els.helpModal) {
+            helpOpen = false;
+            els.helpModal.style.display = 'none';
+            if (els.btnHelp) els.btnHelp.classList.remove('secondary-on');
+        }
+        if (settingsOpen && typeof cb.onRequestStats === 'function') {
+            const snap = cb.onRequestStats();
+            if (snap) syncSettingsUI(snap.settings, snap.hw);
+        }
+    }
+
+    function isSettingsOpen() {
+        return settingsOpen;
+    }
+
+    function syncSegActive(ctrl, activeVal, cls = 'active', eps = 0.02) {
+        if (!ctrl || !ctrl.btns) return;
+        for (let i = 0; i < ctrl.btns.length; i++) {
+            const item = ctrl.btns[i];
+            const match = (typeof activeVal === 'number' && typeof item.val === 'number')
+                ? Math.abs(item.val - activeVal) <= eps
+                : item.val === activeVal;
+            item.btn.classList.remove('active', 'active-sky', 'active-emerald');
+            if (match) item.btn.classList.add(cls);
+        }
+    }
+
+    function syncSettingsUI(settings, hwInfo) {
+        if (settings && typeof settings === 'object') {
+            lastSyncedSettings = { ...settings };
+            const mode = settings.mode || 'auto';
+            const tier = settings.tier || settings.id || 'high';
+            const tierLabels = { potato: 'POTATO', low: 'LOW', medium: 'MED', high: 'HIGH', ultra: 'ULTRA', custom: 'CUSTOM' };
+            const badgeText = mode === 'auto'
+                ? `AUTO • ${tierLabels[tier] || String(tier).toUpperCase()}`
+                : (mode === 'custom' ? 'CUSTOM' : (tierLabels[mode] || String(mode).toUpperCase()));
+
+            if (els.setModeBadge) els.setModeBadge.textContent = badgeText;
+            if (els.qualityBtn) setCachedText(els.qualityBtn, 'qBtnTxt', `⚙ ${badgeText}`);
+
+            if (els.presetBtns) {
+                for (const [k, btn] of Object.entries(els.presetBtns)) {
+                    btn.classList.toggle('active', mode === k);
+                }
+            }
+
+            const dprPct = Math.round(clamp(finiteOr(settings.dpr, 1.0), 0.5, 1.5) * 100);
+            if (els.resSlider) els.resSlider.value = String(dprPct);
+            if (els.resVal) els.resVal.textContent = settings.dynamicRes ? `${dprPct}% (AUTO)` : `${dprPct}%`;
+            if (els.dynResBtn) els.dynResBtn.classList.toggle('active-sky', Boolean(settings.dynamicRes));
+
+            const bloomOn = Boolean(settings.bloom);
+            const smaaOn = Boolean(settings.smaa);
+            const speedFxOn = Boolean(settings.speedFx);
+            const isDirect = !bloomOn && !smaaOn && !speedFxOn;
+            if (els.bloomBtn) els.bloomBtn.classList.toggle('active-sky', bloomOn);
+            if (els.smaaBtn) els.smaaBtn.classList.toggle('active-sky', smaaOn);
+            if (els.speedFxBtn) els.speedFxBtn.classList.toggle('active-sky', speedFxOn);
+            if (els.postVal) {
+                els.postVal.textContent = isDirect ? 'DIRECT (FASTEST)' : 'COMPOSER FX';
+                els.postVal.className = isDirect ? 'apex-set-val eco' : 'apex-set-val';
+            }
+
+            const shSize = settings.shadows ? Math.round(finiteOr(settings.shadowSize ?? settings.shadowMapSize, 1024)) : 0;
+            syncSegActive(els.shadowCtrl, shSize, 'active', 1);
+            if (els.shadowCtrl) els.shadowCtrl.valEl.textContent = shSize > 0 ? `${shSize}px` : 'OFF';
+
+            const shRate = Math.round(finiteOr(settings.shadowRateHz, 30));
+            syncSegActive(els.shadowRateCtrl, shRate, 'active-sky', 1);
+            if (els.shadowRateCtrl) {
+                els.shadowRateCtrl.valEl.textContent = shSize > 0 ? `${shRate}Hz` : 'OFF';
+                for (const b of els.shadowRateCtrl.btns) b.btn.disabled = (shSize === 0);
+            }
+
+            const tDens = clamp(finiteOr(settings.treeDensity, 1.0), 0, 1);
+            syncSegActive(els.treeCtrl, tDens, 'active', 0.08);
+            if (els.treeCtrl) els.treeCtrl.valEl.textContent = tDens <= 0.01 ? 'OFF' : `${Math.round(tDens * 100)}%`;
+            if (els.farTreesBtn) {
+                els.farTreesBtn.classList.toggle('active-sky', Boolean(settings.treeOuterVisible) && tDens > 0.01);
+                els.farTreesBtn.disabled = tDens <= 0.01;
+            }
+
+            const cDens = clamp(finiteOr(settings.crowdDensity, 1.0), 0, 1);
+            syncSegActive(els.crowdCtrl, cDens, 'active', 0.08);
+            if (els.crowdCtrl) els.crowdCtrl.valEl.textContent = cDens <= 0.01 ? 'OFF' : `${Math.round(cDens * 100)}%`;
+
+            const rScale = clamp(finiteOr(settings.rainScale, 1.0), 0.15, 1.0);
+            syncSegActive(els.rainCtrl, rScale, 'active', 0.12);
+            if (els.rainCtrl) els.rainCtrl.valEl.textContent = `${Math.round(rScale * 100)}%`;
+
+            const cFar = Math.round(finiteOr(settings.cameraFar, 1600));
+            syncSegActive(els.farCtrl, cFar, 'active', 60);
+            if (els.farCtrl) els.farCtrl.valEl.textContent = `${cFar}m`;
+
+            const fCap = Math.round(finiteOr(settings.fpsCap, 60));
+            syncSegActive(els.fpsCapCtrl, fCap, 'active-emerald', 1);
+            if (els.fpsCapCtrl) els.fpsCapCtrl.valEl.textContent = fCap > 0 ? `${fCap} FPS` : 'UNLIMITED';
+
+            const aiCnt = Math.round(clamp(finiteOr(settings.aiCount, 4), 0, 4));
+            syncSegActive(els.aiCtrl, aiCnt, 'active', 0);
+            if (els.aiCtrl) els.aiCtrl.valEl.textContent = aiCnt === 0 ? 'SOLO' : `${aiCnt} CARS`;
+
+            const cMode = settings.cpuMode === 'eco' ? 'eco' : 'full';
+            syncSegActive(els.cpuCtrl, cMode, cMode === 'eco' ? 'active-emerald' : 'active', 0);
+            if (els.cpuCtrl) {
+                els.cpuCtrl.valEl.textContent = cMode === 'eco' ? 'ECO' : 'FULL';
+                els.cpuCtrl.valEl.className = cMode === 'eco' ? 'apex-set-val eco' : 'apex-set-val';
+            }
+
+            const ckHz = Math.round(finiteOr(settings.cockpitHudHz, 20));
+            syncSegActive(els.cockpitCtrl, ckHz, 'active-sky', 2);
+            if (els.cockpitCtrl) els.cockpitCtrl.valEl.textContent = ckHz <= 0 ? 'STATIC' : `${ckHz}Hz`;
+
+            if (settings.gpuPreference === 'low-power' || settings.gpuPreference === 'high-performance') {
+                const changedSession = activeGpuPref !== settings.gpuPreference;
+                activeGpuPref = settings.gpuPreference;
+                if (changedSession || !settingsOpen) {
+                    pendingGpuPref = settings.gpuPreference;
+                }
+                if (typeof els.updateGpuButtons === 'function') els.updateGpuButtons();
+            }
+        }
+
+        if (hwInfo && typeof hwInfo === 'object') {
+            if (els.hwGpuChip && hwInfo.gpuLabel) {
+                const badge = formatGpuBadge(hwInfo.gpuLabel);
+                setCachedText(els.hwGpuChip, 'hwGpu', `GPU: ${badge.text}`);
+            }
+            if (els.hwCpuChip) {
+                const cores = finiteOr(hwInfo.cores, 0);
+                const ram = finiteOr(hwInfo.memoryGb, 0);
+                setCachedText(els.hwCpuChip, 'hwCpu', `CPU: ${cores || '?'}T${ram ? ` • ${ram}GB` : ''}`);
+            }
+            if (els.hwCallsChip && typeof hwInfo.calls === 'number') {
+                setCachedText(els.hwCallsChip, 'hwCalls', `CALLS: ${hwInfo.calls}`);
+            }
+            if (els.hwTrisChip && typeof hwInfo.triangles === 'number') {
+                const k = (hwInfo.triangles / 1000).toFixed(0);
+                setCachedText(els.hwTrisChip, 'hwTris', `TRIS: ${k}k`);
+            }
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -1690,45 +2436,55 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         const showTable = lastStandingRows.length > 0 && phase !== 'free_roam';
 
         if (!showTable) {
-            els.standingsList.style.display = 'none';
+            if (standingsSig !== 'HIDDEN') {
+                standingsSig = 'HIDDEN';
+                els.standingsList.style.display = 'none';
+            }
             return;
         }
 
-        els.standingsList.style.display = 'flex';
-
-        while (els.standingsList.firstChild) {
-            els.standingsList.removeChild(els.standingsList.firstChild);
-        }
-
         const count = Math.min(5, lastStandingRows.length);
+        let sig = String(count);
         for (let i = 0; i < count; i++) {
             const r = lastStandingRows[i];
-            const rowEl = el('div', {
-                className: `apex-standing-row${r.isPlayer ? ' is-player' : ''}`
-            });
-            rowEl.appendChild(el('span', {}, `P${finiteOr(r.position, i + 1)}`));
-            rowEl.appendChild(el('span', {
-                className: 'apex-standing-pip',
-                style: `background:${r.colorHex || '#94a3b8'}`
-            }));
-            rowEl.appendChild(el('span', { className: 'apex-standing-name' }, `${r.name || 'Driver'} #${finiteOr(r.number, 0)}`));
-            rowEl.appendChild(el('span', { className: 'apex-standing-gap' }, formatGap(r)));
-            els.standingsList.appendChild(rowEl);
+            sig += `|${r.position}:${r.name}:${r.isPlayer ? 1 : 0}:${formatGap(r)}`;
+        }
+        if (sig === standingsSig) return;
+        standingsSig = sig;
+
+        els.standingsList.style.display = 'flex';
+
+        if (els.standingRows && els.standingRows.length === 5) {
+            for (let i = 0; i < 5; i++) {
+                const slot = els.standingRows[i];
+                if (i < count) {
+                    const r = lastStandingRows[i];
+                    slot.rowEl.style.display = 'grid';
+                    slot.rowEl.className = `apex-standing-row${r.isPlayer ? ' is-player' : ''}`;
+                    slot.posEl.textContent = `P${finiteOr(r.position, i + 1)}`;
+                    slot.pipEl.style.background = r.colorHex || '#94a3b8';
+                    slot.nameEl.textContent = `${r.name || 'Driver'} #${finiteOr(r.number, 0)}`;
+                    slot.gapEl.textContent = formatGap(r);
+                } else {
+                    slot.rowEl.style.display = 'none';
+                }
+            }
         }
 
         const pRow = lastStandingRows.find((r) => r.isPlayer);
         if (pRow) {
-            if (els.posMain) els.posMain.textContent = `P${finiteOr(pRow.position, 5)}`;
-            if (els.posTotal) els.posTotal.textContent = `/${lastStandingRows.length}`;
-            if (els.gapVal) els.gapVal.textContent = formatGap(pRow);
+            setCachedText(els.posMain, 'posMain', `P${finiteOr(pRow.position, 5)}`);
+            setCachedText(els.posTotal, 'posTot', `/${lastStandingRows.length}`);
+            setCachedText(els.gapVal, 'gapVal', formatGap(pRow));
         }
     }
 
     function drawMinimap(simState, racers) {
         if (!els.minimapCanvas) return;
-        const ctx = typeof els.minimapCanvas.getContext === 'function'
-            ? els.minimapCanvas.getContext('2d')
-            : null;
+        if (!minimapCtx && typeof els.minimapCanvas.getContext === 'function') {
+            minimapCtx = els.minimapCanvas.getContext('2d');
+        }
+        const ctx = minimapCtx;
         if (!ctx) return;
 
         ctx.clearRect(0, 0, bounds.size, bounds.size);
@@ -1754,7 +2510,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         if (Array.isArray(racers)) {
             for (let i = 0; i < racers.length; i++) {
                 const r = racers[i];
-                if (!r) continue;
+                if (!r || (r.root && r.root.visible === false)) continue;
                 const rx = finiteOr(r.x ?? r.root?.position?.x, 0) * bounds.scale + bounds.offsetX;
                 const rz = finiteOr(r.z ?? r.root?.position?.z, 0) * bounds.scale + bounds.offsetY;
                 ctx.beginPath();
@@ -1792,39 +2548,44 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
     function syncDockActiveStates(state) {
         if (!state) return;
         const dm = state.driveMode || 'sport';
+        const wt = state.weather || 'day';
+        const col = state.carColor || 'rosso';
+        const cam = state.cameraMode || 'chase';
+        const hoodOpen = Boolean(state.hoodOpen);
+        const muted = Boolean(state.audioMuted);
+        const p = String(state.racePhase || '').toLowerCase();
+        const sig = `${dm}|${wt}|${col}|${cam}|${hoodOpen ? 1 : 0}|${muted ? 1 : 0}|${p}`;
+        if (sig === dockSig) return;
+        dockSig = sig;
+
         if (els.driveModeBtns) {
             for (const [k, btn] of Object.entries(els.driveModeBtns)) {
                 btn.classList.toggle('active', k === dm);
             }
         }
-        const wt = state.weather || 'day';
         if (els.weatherBtns) {
             for (const [k, btn] of Object.entries(els.weatherBtns)) {
                 btn.classList.toggle('active', k === wt);
             }
         }
-        const col = state.carColor || 'rosso';
         if (els.swatchBtns) {
             for (const [k, btn] of Object.entries(els.swatchBtns)) {
                 btn.classList.toggle('active', k === col);
             }
         }
         if (els.btnCam) {
-            const cLabel = CAMERA_LABELS[state.cameraMode] || String(state.cameraMode || 'chase').toUpperCase();
+            const cLabel = CAMERA_LABELS[cam] || String(cam).toUpperCase();
             els.btnCam.textContent = `[C] ${cLabel}`;
         }
         if (els.btnHood) {
-            const hoodOpen = Boolean(state.hoodOpen);
             els.btnHood.textContent = hoodOpen ? '[H] CLOSE BAY' : '[H] BAY';
             els.btnHood.classList.toggle('secondary-on', hoodOpen);
         }
         if (els.btnAudio) {
-            const muted = Boolean(state.audioMuted);
             els.btnAudio.textContent = muted ? 'AUDIO: OFF' : 'AUDIO: ON';
             els.btnAudio.classList.toggle('secondary-on', !muted);
         }
         if (els.btnRace) {
-            const p = String(state.racePhase || '').toLowerCase();
             const active = p === 'countdown' || p === 'racing';
             els.btnRace.textContent = active ? 'FREE ROAM' : 'START 3-LAP RACE';
         }
@@ -1900,10 +2661,16 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             if (els.qualityBtn) {
                 const gMode = mergedState.graphicsMode || 'auto';
                 const gTier = mergedState.graphicsTier || 'high';
-                const tierLabels = { low: 'LOW', medium: 'MED', high: 'HIGH', ultra: 'ULTRA' };
+                const tierLabels = { potato: 'POTATO', low: 'LOW', medium: 'MED', high: 'HIGH', ultra: 'ULTRA', custom: 'CUSTOM' };
                 const tLbl = tierLabels[gTier] || String(gTier).toUpperCase();
-                const qText = gMode === 'auto' ? `AUTO • ${tLbl}` : tLbl;
+                const qText = gMode === 'auto'
+                    ? `⚙ AUTO • ${tLbl}`
+                    : (gMode === 'custom' ? '⚙ CUSTOM' : `⚙ ${tLbl}`);
                 setCachedText(els.qualityBtn, 'qBtnTxt', qText);
+            }
+            if (settingsOpen && typeof cb.onRequestStats === 'function') {
+                const snap = cb.onRequestStats();
+                if (snap && snap.hw) syncSettingsUI(null, snap.hw);
             }
         }
 
@@ -2014,22 +2781,22 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             ? 'RACE'
             : (racePhaseLower === 'countdown' ? 'GRID' : (racePhaseLower === 'finished' ? 'FINISH' : 'FREE ROAM'));
 
-        if (els.lapVal) els.lapVal.textContent = `LAP ${lapNum}/${totalLaps}`;
-        if (els.sectorTag) els.sectorTag.textContent = `${phaseLabel} • S${sectorNum}`;
-        if (els.curLap) els.curLap.textContent = formatLapTime(finiteOr(mergedState.lapTimeMs, 0));
-        if (els.bestLap) els.bestLap.textContent = formatLapTime(mergedState.bestLapMs);
-        if (els.lastLap) els.lastLap.textContent = formatLapTime(mergedState.lastLapMs);
+        setCachedText(els.lapVal, 'lapVal', `LAP ${lapNum}/${totalLaps}`);
+        setCachedText(els.sectorTag, 'secTag', `${phaseLabel} • S${sectorNum}`);
+        setCachedText(els.curLap, 'curLap', formatLapTime(finiteOr(mergedState.lapTimeMs, 0)));
+        setCachedText(els.bestLap, 'bestLap', formatLapTime(mergedState.bestLapMs));
+        setCachedText(els.lastLap, 'lastLap', formatLapTime(mergedState.lastLapMs));
         if (els.posMain && mergedState.positionRank) {
-            els.posMain.textContent = `P${finiteOr(mergedState.positionRank, 5)}`;
+            setCachedText(els.posMain, 'posMain', `P${finiteOr(mergedState.positionRank, 5)}`);
         }
         if (els.posTotal && mergedState.totalRacers) {
-            els.posTotal.textContent = `/${finiteOr(mergedState.totalRacers, 5)}`;
+            setCachedText(els.posTotal, 'posTot', `/${finiteOr(mergedState.totalRacers, 5)}`);
         }
 
         // Countdown Light HUD
         if (els.countdownHud && els.countdownPods) {
             if (racePhaseLower === 'countdown') {
-                els.countdownHud.style.display = 'flex';
+                setCachedStyle(els.countdownHud, 'cdDisp', 'display', 'flex');
                 const redCount = typeof mergedState.redCount === 'number'
                     ? clamp(Math.round(mergedState.redCount), 0, 5)
                     : clamp(6 - finiteOr(mergedState.countdownValue, 5), 0, 5);
@@ -2037,27 +2804,34 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
                     els.countdownPods[i].classList.toggle('on', i < redCount);
                 }
                 if (els.countdownLbl) {
-                    els.countdownLbl.textContent = redCount >= 5 ? 'STAND BY FOR LIGHTS OUT' : `LIGHTS ${redCount}/5`;
+                    setCachedText(els.countdownLbl, 'cdLbl', redCount >= 5 ? 'STAND BY FOR LIGHTS OUT' : `LIGHTS ${redCount}/5`);
                 }
             } else {
-                els.countdownHud.style.display = 'none';
+                setCachedStyle(els.countdownHud, 'cdDisp', 'display', 'none');
             }
         }
 
         // Surface & Pit warning
         const surfType = (p.surface && p.surface.surfaceType) ? String(p.surface.surfaceType).toUpperCase() : 'ASPHALT';
-        if (els.surfaceBadge) els.surfaceBadge.textContent = surfType === 'PIT' ? 'PIT LANE' : surfType;
+        setCachedText(els.surfaceBadge, 'surfTxt', surfType === 'PIT' ? 'PIT LANE' : surfType);
         if (els.pitWarn) {
-            els.pitWarn.style.display = Boolean(p.pitSpeedWarning) ? 'inline' : 'none';
+            setCachedStyle(els.pitWarn, 'pitW', 'display', Boolean(p.pitSpeedWarning) ? 'inline' : 'none');
         }
 
-        // Update Standings table if rows supplied via simState or updated already
+        // Update Standings table (zero DOM churn — updates only changed text!)
         if (Array.isArray(mergedState.standings)) {
             updateRaceStandings(mergedState.standings);
         }
 
         syncDockActiveStates(mergedState);
-        drawMinimap(mergedState, racers);
+
+        // Throttle 2D canvas minimap to 20 Hz (12 Hz in Eco CPU mode) — saves 66%–80% 2D canvas draws!
+        minimapTimer += dt;
+        const minimapInterval = (lastSyncedSettings && lastSyncedSettings.cpuMode === 'eco') ? 0.083 : 0.05;
+        if (minimapTimer >= minimapInterval) {
+            minimapTimer = 0.0;
+            drawMinimap(mergedState, racers);
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -2106,8 +2880,25 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         }));
     }
 
+    const onEscKey = (e) => {
+        if (e && e.key === 'Escape') {
+            if (settingsOpen) openSettings(false);
+            else if (helpOpen && els.helpModal) {
+                helpOpen = false;
+                els.helpModal.style.display = 'none';
+                if (els.btnHelp) els.btnHelp.classList.remove('secondary-on');
+            }
+        }
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('keydown', onEscKey);
+    }
+
     function destroy() {
         destroyed = true;
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('keydown', onEscKey);
+        }
         if (hideTimer) {
             clearTimeout(hideTimer);
             hideTimer = null;
@@ -2126,6 +2917,9 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         hideLoadingScreen,
         showBanner,
         updateRaceStandings,
+        openSettings,
+        isSettingsOpen,
+        syncSettingsUI,
         destroy
     };
 }

@@ -14,6 +14,7 @@ import * as THREE from '../lib/three.module.min.js';
 import { GLTFLoader } from '../lib/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from '../lib/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from '../lib/addons/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from '../lib/addons/utils/BufferGeometryUtils.js';
 import {
     CIRCUIT_CONSTANTS,
     VEHICLE_SPECS,
@@ -1405,7 +1406,15 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
 
         carModel.traverse((node) => {
             if (node.isMesh) {
-                node.castShadow = true;
+                const n = node.name || '';
+                const castsHeroShadow = (
+                    n === 'body' ||
+                    TIRE_MESH_NAMES.has(n) ||
+                    n.startsWith('tire_') ||
+                    DECKLID_NODE_NAMES.has(n) ||
+                    FRONTHOOD_NODE_NAMES.has(n)
+                );
+                node.castShadow = castsHeroShadow;
                 node.receiveShadow = true;
                 assignMaterialByExactName(node);
             }
@@ -1453,6 +1462,61 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         if (steeringWheel) {
             swBaseQuat.copy(steeringWheel.quaternion);
             buildSteeringHeroDetails(steeringWheel);
+        }
+
+        // Batch static non-moving chassis sub-meshes sharing identical materials to slash draw calls
+        try {
+            carModel.updateMatrixWorld(true);
+            const invRoot = new THREE.Matrix4().copy(carModel.matrixWorld).invert();
+            const isUnderSteering = (obj) => {
+                let p = obj;
+                while (p) {
+                    if (p === steeringWheel) return true;
+                    p = p.parent;
+                }
+                return false;
+            };
+            const buckets = new Map();
+            carModel.traverse((node) => {
+                if (!node.isMesh || !node.geometry || Array.isArray(node.material)) return;
+                if (isUnderSteering(node)) return;
+                const nm = node.name || '';
+                if (nm === 'body' || nm === 'interior_light' || HEADLIGHT_MESH_NAMES.has(nm) || TAILLIGHT_MESH_NAMES.has(nm) || BRAKELIGHT_MESH_NAMES.has(nm)) return;
+                const key = `${node.material.uuid}_${node.castShadow ? 1 : 0}_${node.receiveShadow ? 1 : 0}`;
+                if (!buckets.has(key)) buckets.set(key, { mat: node.material, cast: node.castShadow, recv: node.receiveShadow, nodes: [] });
+                buckets.get(key).nodes.push(node);
+            });
+            for (const b of buckets.values()) {
+                if (b.nodes.length < 2) continue;
+                const allHaveUv = b.nodes.every((n) => Boolean(n.geometry.getAttribute('uv')));
+                const geos = [];
+                for (const n of b.nodes) {
+                    const g = n.geometry.index ? n.geometry.toNonIndexed() : n.geometry.clone();
+                    if (!g.getAttribute('normal')) g.computeVertexNormals();
+                    const relMat = new THREE.Matrix4().multiplyMatrices(invRoot, n.matrixWorld);
+                    g.applyMatrix4(relMat);
+                    for (const attrName of Object.keys(g.attributes)) {
+                        if (attrName !== 'position' && attrName !== 'normal' && !(allHaveUv && attrName === 'uv')) {
+                            g.deleteAttribute(attrName);
+                        }
+                    }
+                    geos.push(g);
+                }
+                const merged = mergeGeometries(geos, false);
+                for (const g of geos) g.dispose();
+                if (merged) {
+                    const mergedMesh = new THREE.Mesh(merged, b.mat);
+                    mergedMesh.name = `chassisMerged_${b.mat.name || 'mat'}`;
+                    mergedMesh.castShadow = b.cast;
+                    mergedMesh.receiveShadow = b.recv;
+                    carModel.add(mergedMesh);
+                    for (const n of b.nodes) {
+                        if (n.parent) n.parent.remove(n);
+                    }
+                }
+            }
+        } catch {
+            // Keep individual meshes intact if any geometry attribute cannot merge cleanly
         }
 
         // Mount live triple-screen analog+digital cockpit cluster inside dashboard binnacle
@@ -1654,8 +1718,9 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
     }
 
     function setQuality(preset) {
-        const hz = (preset && typeof preset.cockpitHudHz === 'number') ? preset.cockpitHudHz : 30;
-        clusterRedrawInterval = 1.0 / clamp(hz, 5, 60);
+        if (!preset || typeof preset !== 'object') return;
+        const hz = (typeof preset.cockpitHudHz === 'number') ? preset.cockpitHudHz : 30;
+        clusterRedrawInterval = hz <= 0 ? Infinity : (1.0 / clamp(hz, 5, 60));
     }
 
     return {
