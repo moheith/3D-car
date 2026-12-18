@@ -51,6 +51,7 @@ export const SpeedAberrationVignetteShader = {
         uWetness: { value: 0.0 },
         uSunsetMix: { value: 0.0 },
         uNightMix: { value: 0.0 },
+        uCinemaGrade: { value: 0.0 },
         uAspect: { value: 16.0 / 9.0 }
     },
     vertexShader: /* glsl */`
@@ -72,6 +73,7 @@ export const SpeedAberrationVignetteShader = {
         uniform float uWetness;
         uniform float uSunsetMix;
         uniform float uNightMix;
+        uniform float uCinemaGrade;
         uniform float uAspect;
 
         varying vec2 vUv;
@@ -94,11 +96,11 @@ export const SpeedAberrationVignetteShader = {
             float dist = length(aspectVec);
             vec2 dir = dist > 1e-4 ? (centered / dist) : vec2(0.0);
 
-            // Storm Rain outer-rim refractive lens droplets (keeps center HUD & car crisp)
+            // Storm Rain outer-rim refractive lens droplets (only active in actual rain > 0.45, keeps Sunset evening sheen clean!)
             vec2 sampleUv = vUv;
             float dropGlint = 0.0;
-            if (uWetness > 0.25 && dist > 0.44) {
-                float rimMask = smoothstep(0.44, 0.72, dist) * clamp((uWetness - 0.25) / 0.75, 0.0, 1.0);
+            if (uWetness > 0.45 && dist > 0.44) {
+                float rimMask = smoothstep(0.44, 0.72, dist) * clamp((uWetness - 0.45) / 0.55, 0.0, 1.0);
                 vec2 dGrid = aspectVec * 15.0 + vec2(0.0, uTime * 0.35);
                 vec2 dCell = floor(dGrid);
                 vec2 dFrac = fract(dGrid) - 0.5;
@@ -167,32 +169,37 @@ export const SpeedAberrationVignetteShader = {
                 color += vec3(0.75, 0.84, 0.98) * rayAlpha;
             }
 
-            // Filmic contrast S-curve on shadows/midtones (punches daylight depth while preserving HDR > 1.2)
+            // Filmic contrast S-curve on shadows/midtones (punches AgX depth — amplified cleanly in Cinema/GOD Grade!)
             float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
             float shadowZone = smoothstep(1.15, 0.0, lum);
-            color = mix(color, pow(max(color, vec3(0.0)), vec3(1.07)), shadowZone * 0.55);
+            float contrastExp = mix(1.07, 1.18, uCinemaGrade);
+            color = mix(color, pow(max(color, vec3(0.0)), vec3(contrastExp)), shadowZone * mix(0.55, 0.72, uCinemaGrade));
 
-            // Selective vibrance (lifts muted midtones without oversaturating car paint or LEDs)
+            // Selective vibrance (deepens crimson & warm gold without neon clipping)
             float maxC = max(color.r, max(color.g, color.b));
             float minC = min(color.r, min(color.g, color.b));
             float sat = clamp((maxC - minC) / max(maxC, 0.001), 0.0, 1.0);
-            float vibAmount = (1.0 - sat) * 0.14 * smoothstep(0.0, 0.25, lum);
+            float vibAmount = (1.0 - sat) * mix(0.14, 0.24, uCinemaGrade) * smoothstep(0.0, 0.25, lum);
             color = mix(vec3(lum), color, 1.0 + vibAmount);
 
-            // Weather split-tone grading (Sunset warm gold/cool indigo, Night deep contrast, Rain silver lift)
+            // Weather split-tone grading (Sunset molten gold/deep twilight, Night deep contrast, Rain silver lift)
             float hiMask = smoothstep(0.22, 1.10, lum);
             float shMask = 1.0 - smoothstep(0.04, 0.55, lum);
             if (uSunsetMix > 0.01) {
-                vec3 sunsetGrade = mix(vec3(0.88, 0.91, 1.08), vec3(1.10, 0.99, 0.86), hiMask);
-                color *= mix(vec3(1.0), sunsetGrade, uSunsetMix * 0.85);
+                vec3 shCool = mix(vec3(0.88, 0.91, 1.08), vec3(0.82, 0.85, 1.04), uCinemaGrade);
+                vec3 hiGold = mix(vec3(1.10, 0.99, 0.86), vec3(1.18, 0.97, 0.78), uCinemaGrade);
+                vec3 sunsetGrade = mix(shCool, hiGold, hiMask);
+                color *= mix(vec3(1.0), sunsetGrade, uSunsetMix * mix(0.85, 1.0, uCinemaGrade));
+                // Subtle golden sun-kiss warmth on bright specular streaks in Cinema Grade
+                color += vec3(0.16, 0.07, 0.015) * smoothstep(0.85, 1.85, lum) * uSunsetMix * uCinemaGrade;
             }
             if (uNightMix > 0.01) {
                 vec3 nightGrade = mix(vec3(0.86, 0.92, 1.09), vec3(1.06, 1.05, 1.04), hiMask);
                 color *= mix(vec3(1.0), nightGrade, uNightMix * (0.75 * shMask + 0.45 * hiMask));
             }
-            if (uWetness > 0.02) {
+            if (uWetness > 0.45) {
                 vec3 rainLift = mix(vec3(0.95, 0.97, 1.02), vec3(0.94, 0.99, 1.06), hiMask);
-                color *= mix(vec3(1.0), rainLift, clamp(uWetness, 0.0, 1.0) * 0.70);
+                color *= mix(vec3(1.0), rainLift, clamp((uWetness - 0.45) / 0.55, 0.0, 1.0) * 0.70);
                 color += vec3(0.76, 0.86, 0.98) * dropGlint;
             }
 
@@ -314,7 +321,8 @@ export function createShaderSystem(simBus = SimBus) {
         uWetness: { value: 0.0 },
         uWindStrength: { value: 0.75 },
         uSunsetMix: { value: 0.0 },
-        uNightMix: { value: 0.0 }
+        uNightMix: { value: 0.0 },
+        uCinemaGrade: { value: 0.0 }
     };
 
     /** @type {Set<{ setWeather?: Function, uniforms?: Object }>} */
@@ -482,6 +490,29 @@ export function createShaderSystem(simBus = SimBus) {
         let smoothStreak = 0.0;
         let smoothLatG = 0.0;
         let postMode = 'full';
+        let cinemaGradeEnabled = false;
+
+        function applyBloomTuning(key) {
+            const cinema = cinemaGradeEnabled;
+            bloomPass.radius = cinema ? 0.46 : 0.32;
+            if (key === 'night') {
+                bloomPass.strength = cinema ? 0.34 : 0.26;
+                bloomPass.threshold = cinema ? 1.24 : 1.48;
+                speedPass.uniforms.uVignette.value = cinema ? 0.32 : 0.30;
+            } else if (key === 'sunset') {
+                bloomPass.strength = cinema ? 0.24 : 0.18;
+                bloomPass.threshold = cinema ? 1.52 : 1.62;
+                speedPass.uniforms.uVignette.value = cinema ? 0.28 : 0.25;
+            } else if (key === 'rain') {
+                bloomPass.strength = cinema ? 0.24 : 0.18;
+                bloomPass.threshold = cinema ? 1.40 : 1.62;
+                speedPass.uniforms.uVignette.value = cinema ? 0.30 : 0.28;
+            } else {
+                bloomPass.strength = cinema ? 0.22 : 0.16;
+                bloomPass.threshold = cinema ? 1.44 : 1.68;
+                speedPass.uniforms.uVignette.value = cinema ? 0.24 : 0.22;
+            }
+        }
 
         function setQuality(presetOrMode) {
             if (typeof presetOrMode === 'string') {
@@ -493,11 +524,16 @@ export function createShaderSystem(simBus = SimBus) {
                 return;
             }
             const cfg = presetOrMode && typeof presetOrMode === 'object' ? presetOrMode : {};
-            const hasGranular = ('bloom' in cfg) || ('smaa' in cfg) || ('speedFx' in cfg);
+            const hasGranular = ('bloom' in cfg) || ('smaa' in cfg) || ('speedFx' in cfg) || ('cinemaGrade' in cfg);
+            cinemaGradeEnabled = Boolean(cfg.cinemaGrade);
+            sharedUniforms.uCinemaGrade.value = cinemaGradeEnabled ? 1.0 : 0.0;
+            speedPass.uniforms.uCinemaGrade.value = sharedUniforms.uCinemaGrade.value;
+            applyBloomTuning(currentWeatherKey);
+
             if (hasGranular) {
                 const useBloom = Boolean(cfg.bloom);
                 const useSmaa = Boolean(cfg.smaa);
-                const useSpeed = Boolean(cfg.speedFx);
+                const useSpeed = Boolean(cfg.speedFx) || cinemaGradeEnabled;
                 bloomPass.enabled = useBloom;
                 speedPass.enabled = useSpeed;
                 if (smaaPass) smaaPass.enabled = useSmaa;
@@ -521,27 +557,11 @@ export function createShaderSystem(simBus = SimBus) {
             const key = WEATHER_PRESETS[weatherKey] ? weatherKey : 'day';
             const preset = WEATHER_PRESETS[key];
             syncWeatherMix(key);
-            bloomPass.radius = 0.32;
-            if (key === 'night') {
-                bloomPass.strength = 0.26;
-                bloomPass.threshold = 1.48;
-                speedPass.uniforms.uVignette.value = 0.30;
-            } else if (key === 'sunset') {
-                bloomPass.strength = 0.18;
-                bloomPass.threshold = 1.62;
-                speedPass.uniforms.uVignette.value = 0.25;
-            } else if (key === 'rain') {
-                bloomPass.strength = 0.18;
-                bloomPass.threshold = 1.62;
-                speedPass.uniforms.uVignette.value = 0.28;
-            } else {
-                bloomPass.strength = 0.16;
-                bloomPass.threshold = 1.68;
-                speedPass.uniforms.uVignette.value = 0.22;
-            }
+            applyBloomTuning(key);
             speedPass.uniforms.uWetness.value = preset ? preset.wetness : 0.0;
             speedPass.uniforms.uSunsetMix.value = sharedUniforms.uSunsetMix.value;
             speedPass.uniforms.uNightMix.value = sharedUniforms.uNightMix.value;
+            speedPass.uniforms.uCinemaGrade.value = sharedUniforms.uCinemaGrade.value;
         }
 
         setWeather(currentWeatherKey);
@@ -597,6 +617,7 @@ export function createShaderSystem(simBus = SimBus) {
             speedPass.uniforms.uWetness.value = sharedUniforms.uWetness.value;
             speedPass.uniforms.uSunsetMix.value = sharedUniforms.uSunsetMix.value;
             speedPass.uniforms.uNightMix.value = sharedUniforms.uNightMix.value;
+            speedPass.uniforms.uCinemaGrade.value = sharedUniforms.uCinemaGrade.value;
 
             composer.render(safeDt);
         }
@@ -636,9 +657,9 @@ export function createShaderSystem(simBus = SimBus) {
     // B. AUTOMOTIVE TRI-COAT METALLIC PAINT MATERIAL (apex_car_paint_v2)
     // ------------------------------------------------------------------------
     function createAutomotivePaintMaterial({
-        colorHex = 0xb80f0a,
-        metalness = 0.24,
-        roughness = 0.15,
+        colorHex = 0x8f0606,
+        metalness = 0.32,
+        roughness = 0.125,
         clearcoat = 1.0,
         flakeNormalMap = null
     } = {}) {
@@ -648,23 +669,27 @@ export function createShaderSystem(simBus = SimBus) {
             metalness,
             roughness,
             clearcoat,
-            clearcoatRoughness: 0.026,
+            clearcoatRoughness: 0.012,
             normalMap: flakeNormalMap || null,
-            normalScale: new THREE.Vector2(0.055, 0.055),
-            envMapIntensity: 0.96,
+            normalScale: new THREE.Vector2(0.032, 0.032),
+            envMapIntensity: 1.48,
             side: THREE.DoubleSide
         });
 
         mat.userData.uTime = sharedUniforms.uTime;
         mat.userData.uWetness = sharedUniforms.uWetness;
         mat.userData.uWindStrength = sharedUniforms.uWindStrength;
-        mat.userData.shaderKey = 'apex_car_paint_v2';
+        mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
+        mat.userData.uCinemaGrade = sharedUniforms.uCinemaGrade;
+        mat.userData.shaderKey = 'apex_car_paint_v3';
 
-        mat.customProgramCacheKey = () => 'apex_car_paint_v2';
+        mat.customProgramCacheKey = () => 'apex_car_paint_v3';
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
             shader.uniforms.uWindStrength = sharedUniforms.uWindStrength;
+            shader.uniforms.uSunsetMix = sharedUniforms.uSunsetMix;
+            shader.uniforms.uCinemaGrade = sharedUniforms.uCinemaGrade;
 
             shader.vertexShader = shader.vertexShader
                 .replace(
@@ -700,6 +725,8 @@ export function createShaderSystem(simBus = SimBus) {
                     uniform float uTime;
                     uniform float uWetness;
                     uniform float uWindStrength;
+                    uniform float uSunsetMix;
+                    uniform float uCinemaGrade;
                     varying vec3 vPaintWorldPos;
                     varying vec3 vPaintWorldNormal;
                     varying vec3 vPaintLocalPos;
@@ -751,14 +778,14 @@ export function createShaderSystem(simBus = SimBus) {
                     vec3 paintViewD = normalize(vViewPosition);
                     float paintNdv = clamp(abs(dot(paintViewN, paintViewD)), 0.0, 1.0);
 
-                    // Dual-lobe metallic pigment curve: deeper absorbed core -> warm pearl flop highlight -> cool sky Fresnel rim
-                    float flopLobe = pow(1.0 - paintNdv, 2.0) * smoothstep(0.06, 0.75, paintNdv);
-                    float skyRimLobe = pow(1.0 - paintNdv, 4.2);
-                    vec3 coreColor = diffuseColor.rgb * mix(0.84, 0.98, paintNdv);
-                    vec3 warmPearlFlop = diffuseColor.rgb * vec3(1.18, 1.07, 0.93);
-                    vec3 coolSkyRim = mix(diffuseColor.rgb * vec3(0.84, 0.94, 1.15), vec3(0.68, 0.82, 1.0), 0.12);
-                    diffuseColor.rgb = mix(coreColor, warmPearlFlop, flopLobe * 0.24);
-                    diffuseColor.rgb = mix(diffuseColor.rgb, coolSkyRim, skyRimLobe * 0.14);
+                    // Deep liquid-ruby automotive Fresnel flop: rich dark-crimson edges + golden-hour grazing reflection kiss
+                    float flopLobe = pow(1.0 - paintNdv, 2.0) * smoothstep(0.06, 0.78, paintNdv);
+                    float skyRimLobe = pow(1.0 - paintNdv, 3.8);
+                    vec3 coreColor = diffuseColor.rgb * mix(0.48, 0.98, pow(paintNdv, 0.72));
+                    vec3 warmPearlFlop = diffuseColor.rgb * mix(vec3(1.18, 1.06, 0.92), vec3(1.32, 1.04, 0.82), uSunsetMix);
+                    vec3 rimTint = mix(vec3(0.72, 0.84, 1.0), vec3(1.0, 0.66, 0.30), clamp(uSunsetMix, 0.0, 1.0));
+                    diffuseColor.rgb = mix(coreColor, warmPearlFlop, flopLobe * 0.26);
+                    diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, rimTint, 0.28), skyRimLobe * (0.14 + 0.16 * uCinemaGrade));
 
                     // Anti-aliased 3D-projected circular micro-flakes (fwidth distance attenuation, zero salt-and-pepper shimmer)
                     vec2 flakeProj = mat2(0.84, -0.54, 0.54, 0.84) * vec2(vPaintLocalPos.x + vPaintLocalPos.z * 0.78, vPaintLocalPos.y + vPaintLocalPos.z * 0.62);
@@ -784,10 +811,10 @@ export function createShaderSystem(simBus = SimBus) {
                     #ifdef USE_CLEARCOAT
                     vec2 peelGrad = evalClearcoatPeelGrad(vPaintLocalPos.xz * 6.5 + vPaintLocalPos.xy * 4.5);
                     clearcoatNormal = normalize(clearcoatNormal + vec3(peelGrad * 0.0085, 0.0));
-                    if (uWetness > 0.02) {
+                    if (uWetness > 0.45) {
                         float dropMask = 0.0;
                         vec3 bead = evalPaintRainBeads(vPaintLocalPos, vPaintWorldNormal, uTime, uWindStrength, dropMask);
-                        float beadAmp = clamp(uWetness, 0.0, 1.0) * 0.24;
+                        float beadAmp = clamp((uWetness - 0.45) / 0.55, 0.0, 1.0) * 0.24;
                         clearcoatNormal = normalize(clearcoatNormal + vec3(bead.x * beadAmp, bead.y * beadAmp, 0.0));
                     }
                     #endif`
@@ -1240,9 +1267,10 @@ export function createShaderSystem(simBus = SimBus) {
                             float pThreshN = mix(0.95, 0.38, wClampedN);
                             float pFactorN = smoothstep(pThreshN, pThreshN + 0.13, pRawN) * smoothstep(0.10, 0.35, wClampedN);
                             if (pFactorN > 0.02) {
-                                // Flatten rough aggregate grain inside puddles & add animated dual-scale raindrop micro-ripples
+                                // Flatten rough aggregate grain inside damp sheen & only add raindrop ripples during active rain (> 0.45)
                                 vec3 flatN = mix(normal, nonPerturbedNormal, pFactorN * 0.92);
-                                vec2 rippleG = evalRainRippleGrad(vAsphaltWorldPos.xz, uTime) * pFactorN * wClampedN * 0.16;
+                                float rainRipMask = smoothstep(0.45, 0.75, wClampedN);
+                                vec2 rippleG = evalRainRippleGrad(vAsphaltWorldPos.xz, uTime) * pFactorN * rainRipMask * 0.16;
                                 vec3 viewRipple = (viewMatrix * vec4(rippleG.x, 0.0, rippleG.y, 0.0)).xyz;
                                 normal = normalize(flatN + viewRipple);
                             }

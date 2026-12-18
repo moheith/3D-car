@@ -30,8 +30,8 @@ import { createAIRacers } from './ai-racers.js';
 import { createHudController } from './hud.js';
 
 const CAMERA_MODES = Object.freeze(['chase', 'cockpit', 'engine', 'hood', 'orbit']);
-const QUALITY_CYCLE = Object.freeze(['auto', 'ultra', 'high', 'medium', 'low', 'potato']);
-const TIER_ORDER = Object.freeze(['potato', 'low', 'medium', 'high', 'ultra']);
+const QUALITY_CYCLE = Object.freeze(['auto', 'god', 'ultra', 'high', 'medium', 'low', 'potato']);
+const TIER_ORDER = Object.freeze(['potato', 'low', 'medium', 'high', 'ultra', 'god']);
 const QUALITY_STORAGE_KEY = 'apex_sovereign_quality';
 const SETTINGS_STORAGE_KEY = 'apex_sovereign_settings_v2';
 const HALF_TRACK_LENGTH = TRACK_LENGTH * 0.5;
@@ -189,18 +189,22 @@ export async function init() {
         const bloom = Boolean(p.bloom);
         const smaa = Boolean(p.smaa);
         const speedFx = Boolean(p.speedFx);
+        const cinemaGrade = Boolean(p.cinemaGrade);
+        const realtimeReflections = Boolean(p.realtimeReflections);
         const shSize = p.shadows ? Math.round(p.shadowSize ?? p.shadowMapSize ?? 1024) : 0;
         return {
             mode: modeKey,
             tier: resolvedTier,
             dpr: p.dpr ?? p.maxDpr ?? 1.0,
             minDpr: p.minDpr ?? 0.5,
-            maxDpr: p.maxDpr ?? 1.5,
+            maxDpr: p.maxDpr ?? 2.0,
             dynamicRes: modeKey === 'auto' ? true : Boolean(p.dynamicRes),
             bloom,
             smaa,
             speedFx,
-            postMode: (!bloom && !smaa && !speedFx) ? 'direct' : 'full',
+            cinemaGrade,
+            realtimeReflections,
+            postMode: (!bloom && !smaa && !speedFx && !cinemaGrade) ? 'direct' : 'full',
             shadows: Boolean(p.shadows) && shSize >= 256,
             shadowSize: shSize,
             shadowMapSize: shSize,
@@ -276,10 +280,38 @@ export async function init() {
 
     const computeEffectiveDpr = (settings) => {
         const s = settings || activeSettings;
-        const requested = clamp(typeof s?.dpr === 'number' ? s.dpr : activeDprCap, 0.5, 1.5);
+        const requested = clamp(typeof s?.dpr === 'number' ? s.dpr : activeDprCap, 0.5, 2.0);
         if (s && s.dynamicRes === false) return requested;
-        return clamp(Math.min(window.devicePixelRatio || 1, requested), 0.5, 1.5);
+        return clamp(Math.min(window.devicePixelRatio || 1, requested), 0.5, 2.0);
     };
+
+    let cubeRenderTarget = null;
+    let cubeCamera = null;
+    let cubeReflectTimer = 0.25;
+
+    function ensureCubeReflectionProbe(enabled) {
+        if (!enabled) {
+            if (carEntity && typeof carEntity.setReflectionMap === 'function') {
+                carEntity.setReflectionMap(null, Boolean(activeSettings && activeSettings.cinemaGrade));
+            }
+            return;
+        }
+        if (!cubeRenderTarget) {
+            cubeRenderTarget = new THREE.WebGLCubeRenderTarget(256, {
+                type: THREE.HalfFloatType,
+                generateMipmaps: true,
+                minFilter: THREE.LinearMipmapLinearFilter
+            });
+            cubeRenderTarget.texture.mapping = THREE.CubeReflectionMapping;
+            cubeCamera = new THREE.CubeCamera(0.4, 900, cubeRenderTarget);
+            cubeCamera.name = 'carRealtimeReflectionProbe';
+            scene.add(cubeCamera);
+        }
+        cubeReflectTimer = 1.0;
+        if (carEntity && typeof carEntity.setReflectionMap === 'function') {
+            carEntity.setReflectionMap(cubeRenderTarget.texture, Boolean(activeSettings && activeSettings.cinemaGrade));
+        }
+    }
 
     const onResize = () => {
         const w = Math.max(1, window.innerWidth);
@@ -606,14 +638,16 @@ export async function init() {
         const bloom = Boolean(base.bloom);
         const smaa = Boolean(base.smaa);
         const speedFx = Boolean(base.speedFx);
-        const postMode = (!bloom && !smaa && !speedFx) ? 'direct' : 'full';
+        const cinemaGrade = Boolean(base.cinemaGrade);
+        const realtimeReflections = Boolean(base.realtimeReflections);
+        const postMode = (!bloom && !smaa && !speedFx && !cinemaGrade) ? 'direct' : 'full';
         const reqShadow = typeof base.shadowSize === 'number'
             ? base.shadowSize
             : (typeof base.shadowMapSize === 'number' ? base.shadowMapSize : (base.shadows ? 1024 : 0));
         const shadows = Boolean(base.shadows) && reqShadow >= 256;
         const shadowSize = shadows ? Math.round(reqShadow) : 0;
         const shadowRateHz = clamp(Math.round(typeof base.shadowRateHz === 'number' ? base.shadowRateHz : 30), 10, 60);
-        const dpr = clamp(typeof base.dpr === 'number' ? base.dpr : (base.maxDpr || 1.0), 0.5, 1.5);
+        const dpr = clamp(typeof base.dpr === 'number' ? base.dpr : (base.maxDpr || 1.0), 0.5, 2.0);
         const mode = base.mode || 'auto';
         const tier = GRAPHICS_PRESETS[base.tier] ? base.tier : activeGraphicsTier;
 
@@ -623,11 +657,13 @@ export async function init() {
             tier,
             dpr,
             minDpr: typeof base.minDpr === 'number' ? base.minDpr : 0.5,
-            maxDpr: typeof base.maxDpr === 'number' ? base.maxDpr : 1.5,
+            maxDpr: typeof base.maxDpr === 'number' ? base.maxDpr : 2.0,
             dynamicRes: Boolean(base.dynamicRes),
             bloom,
             smaa,
             speedFx,
+            cinemaGrade,
+            realtimeReflections,
             postMode,
             shadows,
             shadowSize,
@@ -685,6 +721,7 @@ export async function init() {
         if (carEntity && typeof carEntity.setQuality === 'function') {
             carEntity.setQuality(activeSettings);
         }
+        ensureCubeReflectionProbe(activeSettings.realtimeReflections);
         if (aiRacers && typeof aiRacers.setQuality === 'function') {
             aiRacers.setQuality(activeSettings);
         }
@@ -1256,7 +1293,7 @@ export async function init() {
             carChassis.localToWorld(_lookTarget.copy(_lookLocal));
             camera.lookAt(_lookTarget);
         } else if (cameraMode === 'orbit') {
-            const targetFov = 50.0;
+            const targetFov = 42.0;
             if (Math.abs(camera.fov - targetFov) > 0.005) {
                 camera.fov += (targetFov - camera.fov) * (snap ? 1.0 : expAlpha(10.0, dt));
                 camera.updateProjectionMatrix();
@@ -1264,10 +1301,10 @@ export async function init() {
             camera.up.set(0, 1, 0);
 
             if (!isPointerDown) {
-                orbitYaw += dt * 0.28;
+                orbitYaw += dt * 0.24;
             }
-            const radius = 5.6 * camZoom;
-            const pitch = clamp(0.22 + orbitPitch, 0.04, 0.86);
+            const radius = 5.4 * camZoom;
+            const pitch = clamp(0.14 + orbitPitch, 0.03, 0.86);
             const cosP = Math.cos(pitch);
             const ox = carRoot.position.x + Math.sin(orbitYaw) * cosP * radius;
             const oy = carRoot.position.y + 0.68 + Math.sin(pitch) * radius;
@@ -1630,6 +1667,23 @@ export async function init() {
             if (shadowUpdateTimer >= (1.0 / activeSettings.shadowRateHz)) {
                 shadowUpdateTimer = 0.0;
                 renderer.shadowMap.needsUpdate = true;
+            }
+        }
+
+        // 7C. Real-Time Dynamic Car Reflection CubeMap Probe (15Hz in GOD / Live Reflections mode)
+        if (activeSettings && activeSettings.realtimeReflections && cubeCamera && carEntity && carEntity.carRoot) {
+            cubeReflectTimer += rawDt;
+            if (cubeReflectTimer >= 0.066) {
+                cubeReflectTimer = 0.0;
+                const cp = carEntity.carRoot.position;
+                cubeCamera.position.set(cp.x, cp.y + 0.88, cp.z);
+                const prevVis = carEntity.carRoot.visible;
+                const prevAutoSh = renderer.shadowMap.autoUpdate;
+                carEntity.carRoot.visible = false;
+                renderer.shadowMap.autoUpdate = false;
+                cubeCamera.update(renderer, scene);
+                renderer.shadowMap.autoUpdate = prevAutoSh;
+                carEntity.carRoot.visible = prevVis;
             }
         }
 

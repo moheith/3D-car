@@ -103,7 +103,7 @@ function loadTextureSafe(texLoader, url, opts = {}) {
 }
 
 export const CAR_PAINT_PRESETS = Object.freeze({
-    rosso:   Object.freeze({ label: 'Rosso Corsa',    color: 0x9e0b08, metalness: 0.28, roughness: 0.14 }),
+    rosso:   Object.freeze({ label: 'Rosso Corsa',    color: 0x8f0606, metalness: 0.32, roughness: 0.12 }),
     giallo:  Object.freeze({ label: 'Giallo Modena',  color: 0xe0a208, metalness: 0.22, roughness: 0.14 }),
     nero:    Object.freeze({ label: 'Nero Daytona',   color: 0x111317, metalness: 0.32, roughness: 0.14 }),
     onyx:    Object.freeze({ label: 'Nero Daytona',   color: 0x111317, metalness: 0.32, roughness: 0.14 }),
@@ -1717,10 +1717,39 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         }
     }
 
+    function setReflectionMap(envTex, cinemaOn = false) {
+        const targetEnv = envTex || null;
+        const mats = [matCarPaint, matGlass, matChrome, matRim];
+        for (let i = 0; i < mats.length; i++) {
+            const m = mats[i];
+            if (!m) continue;
+            if (m.envMap !== targetEnv) {
+                m.envMap = targetEnv;
+                m.needsUpdate = true;
+            }
+        }
+        if (matCarPaint) {
+            matCarPaint.envMapIntensity = cinemaOn ? 1.85 : 1.48;
+            if ('clearcoatRoughness' in matCarPaint) {
+                matCarPaint.clearcoatRoughness = cinemaOn ? 0.010 : 0.014;
+            }
+        }
+        if (matGlass) matGlass.envMapIntensity = cinemaOn ? 1.65 : 1.20;
+        if (matRim) matRim.envMapIntensity = cinemaOn ? 1.60 : 1.25;
+        if (matChrome) matChrome.envMapIntensity = cinemaOn ? 1.70 : 1.30;
+    }
+
     function setQuality(preset) {
         if (!preset || typeof preset !== 'object') return;
         const hz = (typeof preset.cockpitHudHz === 'number') ? preset.cockpitHudHz : 30;
         clusterRedrawInterval = hz <= 0 ? Infinity : (1.0 / clamp(hz, 5, 60));
+        if (matCarPaint) {
+            const cinema = Boolean(preset.cinemaGrade);
+            matCarPaint.envMapIntensity = cinema ? 1.85 : 1.48;
+            if ('clearcoatRoughness' in matCarPaint) {
+                matCarPaint.clearcoatRoughness = cinema ? 0.010 : 0.014;
+            }
+        }
     }
 
     return {
@@ -1731,6 +1760,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         exhaustAnchor,
         setCarColor,
         setHeadlightsOn,
+        setReflectionMap,
         setQuality,
         updateVisuals,
         getWheelWorldPositions,

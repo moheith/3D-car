@@ -1439,8 +1439,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     sunLight.shadow.camera.right = shadowHalf;
     sunLight.shadow.camera.top = shadowHalf;
     sunLight.shadow.camera.bottom = -shadowHalf;
-    sunLight.shadow.bias = -0.00018;
-    sunLight.shadow.normalBias = 0.025;
+    sunLight.shadow.bias = -0.00014;
+    sunLight.shadow.normalBias = 0.022;
     scene.add(sunLight);
     scene.add(sunLight.target);
 
@@ -1533,6 +1533,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         skybox.position.y = 18;
         skybox.material.color.setHex(preset.skyTint);
         skybox.material.toneMapped = true;
+        skybox.material.fog = (preset.id === 'rain');
         if (typeof hooks.enhanceSkyboxMaterial === 'function') {
             hooks.enhanceSkyboxMaterial(skybox.material);
         }

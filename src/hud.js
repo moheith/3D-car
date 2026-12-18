@@ -1114,6 +1114,17 @@ const HUD_CSS = `
     color: #d1fae5;
 }
 
+.apex-seg-btn.active-gold {
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.30), rgba(220, 38, 38, 0.26));
+    border-color: rgba(251, 191, 36, 0.92);
+    color: #fef3c7;
+    box-shadow: 0 0 12px rgba(245, 158, 11, 0.22);
+}
+
+.apex-set-val.gold {
+    color: #fbbf24;
+}
+
 .apex-seg-btn:disabled {
     opacity: 0.35;
     cursor: not-allowed;
@@ -1948,7 +1959,8 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             ['low', 'LOW'],
             ['medium', 'MED'],
             ['high', 'HIGH'],
-            ['ultra', 'ULTRA']
+            ['ultra', 'ULTRA'],
+            ['god', '✦ GOD']
         ];
         els.presetBtns = {};
         for (const [pKey, pLabel] of presetDefs) {
@@ -2006,7 +2018,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             className: 'apex-slider',
             id: 'apex-set-res-slider',
             min: '50',
-            max: '150',
+            max: '200',
             step: '5',
             value: '100'
         });
@@ -2033,10 +2045,12 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         const bloomBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-set-bloom' }, 'BLOOM');
         const smaaBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-set-smaa' }, 'SMAA');
         const speedFxBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-set-speedfx' }, 'SPEED FX');
+        const cinemaBtn = el('button', { type: 'button', className: 'apex-seg-btn', id: 'apex-set-cinema', title: 'Punchy AgX filmic contrast, golden sunset bloom & deep liquid clearcoat' }, 'CINEMA');
         bloomBtn.addEventListener('click', () => emitPatch({ bloom: !(lastSyncedSettings && lastSyncedSettings.bloom) }));
         smaaBtn.addEventListener('click', () => emitPatch({ smaa: !(lastSyncedSettings && lastSyncedSettings.smaa) }));
         speedFxBtn.addEventListener('click', () => emitPatch({ speedFx: !(lastSyncedSettings && lastSyncedSettings.speedFx) }));
-        postGrp.append(bloomBtn, smaaBtn, speedFxBtn);
+        cinemaBtn.addEventListener('click', () => emitPatch({ cinemaGrade: !(lastSyncedSettings && lastSyncedSettings.cinemaGrade) }));
+        postGrp.append(bloomBtn, smaaBtn, speedFxBtn, cinemaBtn);
         postRow.append(postHead, postGrp);
 
         // Shadows Resolution
@@ -2044,8 +2058,8 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             { val: 0, label: 'OFF' },
             { val: 512, label: '512' },
             { val: 1024, label: '1024' },
-            { val: 1536, label: '1536' },
-            { val: 2048, label: '2048' }
+            { val: 2048, label: '2048' },
+            { val: 3072, label: '3072' }
         ], (v) => emitPatch({ shadows: v > 0, shadowSize: v, shadowMapSize: v }), '1024');
 
         // Shadow Update Rate
@@ -2120,6 +2134,11 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             { val: 30, label: '30Hz' }
         ], (v) => emitPatch({ cockpitHudHz: v }), '20Hz');
 
+        const reflCtrl = makeSegRow('Car Paint Reflections', [
+            { val: false, label: 'HDRI SKY (FAST)' },
+            { val: true, label: 'REAL-TIME (GOD)' }
+        ], (v) => emitPatch({ realtimeReflections: Boolean(v) }), 'HDRI');
+
         // WebGL GPU Selector Box
         const gpuBox = el('div', { className: 'apex-gpu-box' });
         const gpuHead = el('div', { className: 'apex-set-row-head' });
@@ -2158,7 +2177,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         gpuApplyRow.append(gpuNote, gpuApplyBtn);
         gpuBox.append(gpuHead, gpuGrp, gpuApplyRow);
 
-        hwCol.append(fpsCapCtrl.row, aiCtrl.row, cpuCtrl.row, cockpitCtrl.row, gpuBox);
+        hwCol.append(fpsCapCtrl.row, aiCtrl.row, cpuCtrl.row, cockpitCtrl.row, reflCtrl.row, gpuBox);
         setGrid.append(gfxCol, hwCol);
 
         // Footer: Live Hardware & Draw-Call Telemetry + Actions
@@ -2194,6 +2213,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         els.bloomBtn = bloomBtn;
         els.smaaBtn = smaaBtn;
         els.speedFxBtn = speedFxBtn;
+        els.cinemaBtn = cinemaBtn;
         els.shadowCtrl = shadowCtrl;
         els.shadowRateCtrl = shadowRateCtrl;
         els.treeCtrl = treeCtrl;
@@ -2205,6 +2225,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         els.aiCtrl = aiCtrl;
         els.cpuCtrl = cpuCtrl;
         els.cockpitCtrl = cockpitCtrl;
+        els.reflCtrl = reflCtrl;
         els.gpuHighBtn = gpuHighBtn;
         els.gpuLowBtn = gpuLowBtn;
         els.gpuApplyBtn = gpuApplyBtn;
@@ -2245,7 +2266,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             const match = (typeof activeVal === 'number' && typeof item.val === 'number')
                 ? Math.abs(item.val - activeVal) <= eps
                 : item.val === activeVal;
-            item.btn.classList.remove('active', 'active-sky', 'active-emerald');
+            item.btn.classList.remove('active', 'active-sky', 'active-emerald', 'active-gold');
             if (match) item.btn.classList.add(cls);
         }
     }
@@ -2255,7 +2276,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             lastSyncedSettings = { ...settings };
             const mode = settings.mode || 'auto';
             const tier = settings.tier || settings.id || 'high';
-            const tierLabels = { potato: 'POTATO', low: 'LOW', medium: 'MED', high: 'HIGH', ultra: 'ULTRA', custom: 'CUSTOM' };
+            const tierLabels = { potato: 'POTATO', low: 'LOW', medium: 'MED', high: 'HIGH', ultra: 'ULTRA', god: 'GOD', custom: 'CUSTOM' };
             const badgeText = mode === 'auto'
                 ? `AUTO • ${tierLabels[tier] || String(tier).toUpperCase()}`
                 : (mode === 'custom' ? 'CUSTOM' : (tierLabels[mode] || String(mode).toUpperCase()));
@@ -2265,11 +2286,12 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
 
             if (els.presetBtns) {
                 for (const [k, btn] of Object.entries(els.presetBtns)) {
-                    btn.classList.toggle('active', mode === k);
+                    btn.classList.remove('active', 'active-gold');
+                    if (mode === k) btn.classList.add(k === 'god' ? 'active-gold' : 'active');
                 }
             }
 
-            const dprPct = Math.round(clamp(finiteOr(settings.dpr, 1.0), 0.5, 1.5) * 100);
+            const dprPct = Math.round(clamp(finiteOr(settings.dpr, 1.0), 0.5, 2.0) * 100);
             if (els.resSlider) els.resSlider.value = String(dprPct);
             if (els.resVal) els.resVal.textContent = settings.dynamicRes ? `${dprPct}% (AUTO)` : `${dprPct}%`;
             if (els.dynResBtn) els.dynResBtn.classList.toggle('active-sky', Boolean(settings.dynamicRes));
@@ -2277,17 +2299,19 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             const bloomOn = Boolean(settings.bloom);
             const smaaOn = Boolean(settings.smaa);
             const speedFxOn = Boolean(settings.speedFx);
-            const isDirect = !bloomOn && !smaaOn && !speedFxOn;
+            const cinemaOn = Boolean(settings.cinemaGrade);
+            const isDirect = !bloomOn && !smaaOn && !speedFxOn && !cinemaOn;
             if (els.bloomBtn) els.bloomBtn.classList.toggle('active-sky', bloomOn);
             if (els.smaaBtn) els.smaaBtn.classList.toggle('active-sky', smaaOn);
             if (els.speedFxBtn) els.speedFxBtn.classList.toggle('active-sky', speedFxOn);
+            if (els.cinemaBtn) els.cinemaBtn.classList.toggle('active-gold', cinemaOn);
             if (els.postVal) {
-                els.postVal.textContent = isDirect ? 'DIRECT (FASTEST)' : 'COMPOSER FX';
-                els.postVal.className = isDirect ? 'apex-set-val eco' : 'apex-set-val';
+                els.postVal.textContent = isDirect ? 'DIRECT (FASTEST)' : (cinemaOn ? 'CINEMA GRADE' : 'COMPOSER FX');
+                els.postVal.className = isDirect ? 'apex-set-val eco' : (cinemaOn ? 'apex-set-val gold' : 'apex-set-val');
             }
 
             const shSize = settings.shadows ? Math.round(finiteOr(settings.shadowSize ?? settings.shadowMapSize, 1024)) : 0;
-            syncSegActive(els.shadowCtrl, shSize, 'active', 1);
+            syncSegActive(els.shadowCtrl, shSize, shSize >= 3072 ? 'active-gold' : 'active', 1);
             if (els.shadowCtrl) els.shadowCtrl.valEl.textContent = shSize > 0 ? `${shSize}px` : 'OFF';
 
             const shRate = Math.round(finiteOr(settings.shadowRateHz, 30));
@@ -2335,6 +2359,13 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             const ckHz = Math.round(finiteOr(settings.cockpitHudHz, 20));
             syncSegActive(els.cockpitCtrl, ckHz, 'active-sky', 2);
             if (els.cockpitCtrl) els.cockpitCtrl.valEl.textContent = ckHz <= 0 ? 'STATIC' : `${ckHz}Hz`;
+
+            const liveRefl = Boolean(settings.realtimeReflections);
+            syncSegActive(els.reflCtrl, liveRefl, liveRefl ? 'active-gold' : 'active-sky', 0);
+            if (els.reflCtrl) {
+                els.reflCtrl.valEl.textContent = liveRefl ? 'LIVE 360°' : 'HDRI';
+                els.reflCtrl.valEl.className = liveRefl ? 'apex-set-val gold' : 'apex-set-val';
+            }
 
             if (settings.gpuPreference === 'low-power' || settings.gpuPreference === 'high-performance') {
                 const changedSession = activeGpuPref !== settings.gpuPreference;
@@ -2661,7 +2692,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             if (els.qualityBtn) {
                 const gMode = mergedState.graphicsMode || 'auto';
                 const gTier = mergedState.graphicsTier || 'high';
-                const tierLabels = { potato: 'POTATO', low: 'LOW', medium: 'MED', high: 'HIGH', ultra: 'ULTRA', custom: 'CUSTOM' };
+                const tierLabels = { potato: 'POTATO', low: 'LOW', medium: 'MED', high: 'HIGH', ultra: 'ULTRA', god: 'GOD', custom: 'CUSTOM' };
                 const tLbl = tierLabels[gTier] || String(gTier).toUpperCase();
                 const qText = gMode === 'auto'
                     ? `⚙ AUTO • ${tLbl}`
