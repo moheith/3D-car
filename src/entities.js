@@ -588,6 +588,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
     let clusterSurface = null;
     let clusterMat = null;
     let clusterRedrawTimer = 1.0;
+    let clusterRedrawInterval = 1.0 / 30.0;
     let lastClusterGear = null;
     let lastClusterMode = null;
     const tireTempC = [64, 64, 68, 68];
@@ -1644,12 +1645,17 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         }
         const curGear = physicsState && typeof physicsState.gear === 'number' ? physicsState.gear : 1;
         clusterRedrawTimer += safeDt;
-        if (clusterRedrawTimer >= (1.0 / 30.0) || curGear !== lastClusterGear || activeMode !== lastClusterMode) {
+        if (clusterRedrawTimer >= clusterRedrawInterval || curGear !== lastClusterGear || activeMode !== lastClusterMode) {
             clusterRedrawTimer = 0.0;
             lastClusterGear = curGear;
             lastClusterMode = activeMode;
             renderCockpitCluster(physicsState, isSliding, simState);
         }
+    }
+
+    function setQuality(preset) {
+        const hz = (preset && typeof preset.cockpitHudHz === 'number') ? preset.cockpitHudHz : 30;
+        clusterRedrawInterval = 1.0 / clamp(hz, 5, 60);
     }
 
     return {
@@ -1660,6 +1666,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         exhaustAnchor,
         setCarColor,
         setHeadlightsOn,
+        setQuality,
         updateVisuals,
         getWheelWorldPositions,
         getSteeringWheel: () => steeringWheel,

@@ -418,6 +418,25 @@ const HUD_CSS = `
     color: #fbbf24;
 }
 
+.apex-quality-btn {
+    font-family: var(--apex-font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 3px;
+    letter-spacing: 0.4px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.40);
+    color: #7dd3fc;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
+}
+
+.apex-quality-btn:hover {
+    background: rgba(56, 189, 248, 0.25);
+    border-color: rgba(56, 189, 248, 0.70);
+}
+
 .apex-dock-row {
     display: flex;
     align-items: center;
@@ -1300,13 +1319,24 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         const frameMsVal = el('span', { className: 'apex-ms-val', id: 'apex-frame-ms' }, '-- ms');
         const perfSep2 = el('span', { className: 'apex-perf-sep' }, '•');
         const gpuBadge = el('span', { className: 'apex-gpu-badge', id: 'apex-gpu-badge', title: 'Active WebGL GPU' }, 'GPU');
-        perfPill.append(fpsVal, perfSep1, frameMsVal, perfSep2, gpuBadge);
+        const perfSep3 = el('span', { className: 'apex-perf-sep' }, '•');
+        const qualityBtn = el('button', {
+            type: 'button',
+            className: 'apex-quality-btn',
+            id: 'apex-quality-btn',
+            title: 'Click to switch Graphics Quality (AUTO adjusts live for any GPU/CPU)'
+        }, 'AUTO • HIGH');
+        qualityBtn.addEventListener('click', () => {
+            if (typeof cb.onCycleQuality === 'function') cb.onCycleQuality();
+        });
+        perfPill.append(fpsVal, perfSep1, frameMsVal, perfSep2, gpuBadge, perfSep3, qualityBtn);
         root.appendChild(perfPill);
 
         els.perfPill = perfPill;
         els.fpsVal = fpsVal;
         els.frameMsVal = frameMsVal;
         els.gpuBadge = gpuBadge;
+        els.qualityBtn = qualityBtn;
 
         els.btnRace = btnRace;
         els.btnWalk = btnWalk;
@@ -1866,6 +1896,14 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
                     if (els.gpuBadge.className !== gCls) els.gpuBadge.className = gCls;
                     els.gpuBadge.title = badge.tip;
                 }
+            }
+            if (els.qualityBtn) {
+                const gMode = mergedState.graphicsMode || 'auto';
+                const gTier = mergedState.graphicsTier || 'high';
+                const tierLabels = { low: 'LOW', medium: 'MED', high: 'HIGH', ultra: 'ULTRA' };
+                const tLbl = tierLabels[gTier] || String(gTier).toUpperCase();
+                const qText = gMode === 'auto' ? `AUTO • ${tLbl}` : tLbl;
+                setCachedText(els.qualityBtn, 'qBtnTxt', qText);
             }
         }
 

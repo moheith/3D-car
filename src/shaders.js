@@ -408,6 +408,7 @@ export function createShaderSystem(simBus = SimBus) {
                 passes: {},
                 isFallback: true,
                 resize() {},
+                setQuality() {},
                 render(dt, telemetry) {
                     if (telemetry && typeof telemetry.wetness === 'number') {
                         updateWeatherShaderUniforms(telemetry.wetness, sharedUniforms.uTime.value + (dt || 0));
@@ -480,6 +481,19 @@ export function createShaderSystem(simBus = SimBus) {
         let smoothSpeedNorm = 0.0;
         let smoothStreak = 0.0;
         let smoothLatG = 0.0;
+        let postMode = 'full';
+
+        function setQuality(presetOrMode) {
+            const rawMode = (typeof presetOrMode === 'string')
+                ? presetOrMode
+                : (presetOrMode && presetOrMode.postMode) || 'full';
+            postMode = (rawMode === 'direct' || rawMode === 'lite') ? rawMode : 'full';
+            bloomPass.enabled = (postMode === 'full');
+            speedPass.enabled = (postMode !== 'direct');
+            if (smaaPass) {
+                smaaPass.enabled = (postMode === 'full');
+            }
+        }
 
         function setWeather(weatherKey) {
             const key = WEATHER_PRESETS[weatherKey] ? weatherKey : 'day';
@@ -513,9 +527,12 @@ export function createShaderSystem(simBus = SimBus) {
         function resize(w, h) {
             const nw = Math.max(1, Math.round(w || 1280));
             const nh = Math.max(1, Math.round(h || 720));
-            const pr = Math.max(1, renderer.getPixelRatio() || 1);
+            const pr = Math.max(0.5, renderer.getPixelRatio() || 1);
             composer.setPixelRatio(pr);
             composer.setSize(nw, nh);
+            if (smaaPass && typeof smaaPass.setSize === 'function') {
+                smaaPass.setSize(Math.max(1, Math.round(nw * pr)), Math.max(1, Math.round(nh * pr)));
+            }
             speedPass.uniforms.uAspect.value = nw / nh;
             speedPass.uniforms.uTexelSize.value.set(1.0 / (nw * pr), 1.0 / (nh * pr));
         }
@@ -541,6 +558,11 @@ export function createShaderSystem(simBus = SimBus) {
                 smoothSpeedNorm += (0.0 - smoothSpeedNorm) * alpha;
                 smoothStreak += (0.0 - smoothStreak) * alpha;
                 smoothLatG += (0.0 - smoothLatG) * alpha;
+            }
+
+            if (postMode === 'direct') {
+                renderer.render(scene, camera);
+                return;
             }
 
             speedPass.uniforms.uSpeedNorm.value = smoothSpeedNorm;
@@ -576,6 +598,8 @@ export function createShaderSystem(simBus = SimBus) {
             resize,
             render,
             setWeather,
+            setQuality,
+            getPostMode: () => postMode,
             dispose
         };
 

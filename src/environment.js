@@ -3548,6 +3548,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     }
 
     // Build Final Shared Spectator Persona InstancedMeshes (Zero Per-Frame CPU Matrix Loops!)
+    const scalableCrowdMeshes = [];
     function buildSpectatorPersonaMesh(name, geo, mat, placements) {
         const inst = new THREE.InstancedMesh(geo, mat, Math.max(1, placements.length));
         inst.name = name;
@@ -3568,6 +3569,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         if (placements.length === 0) {
             _dummyMat.makeScale(0, 0, 0);
             inst.setMatrixAt(0, _dummyMat);
+        } else {
+            scalableCrowdMeshes.push({ inst, maxCount: placements.length });
         }
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
@@ -4050,6 +4053,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         }
     ];
 
+    const scalableForestMeshes = [];
     const treeSectorGroups = [];
     for (let s = 0; s < 8; s++) {
         const g = new THREE.Group();
@@ -4117,6 +4121,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                 leafInst.computeBoundingSphere();
 
                 treeSectorGroups[s].add(trunkInst, leafInst);
+                scalableForestMeshes.push({ inst: trunkInst, maxCount: bucket.length, tier, isHeroShadow });
+                scalableForestMeshes.push({ inst: leafInst, maxCount: bucket.length, tier, isHeroShadow: false });
             }
         }
     }
@@ -4207,6 +4213,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     }
     const rainGeo = new THREE.BufferGeometry();
     rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+    let activeRainCount = RAIN_COUNT;
     const rainMat = new THREE.LineBasicMaterial({
         color: 0xcbd5e1,
         transparent: true,
@@ -4375,6 +4382,49 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
         if (typeof hooks.updateWeatherShaderUniforms === 'function') {
             hooks.updateWeatherShaderUniforms(preset.wetness, elapsedTime, null, key);
+        }
+    }
+
+    function setQuality(preset) {
+        if (!preset || typeof preset !== 'object') return;
+        const shadowsOn = Boolean(preset.shadows);
+        sunLight.castShadow = shadowsOn;
+        if (shadowsOn && typeof preset.shadowMapSize === 'number' && preset.shadowMapSize >= 512) {
+            const sz = Math.round(preset.shadowMapSize);
+            if (sunLight.shadow.mapSize.x !== sz || sunLight.shadow.mapSize.y !== sz) {
+                sunLight.shadow.mapSize.set(sz, sz);
+                if (sunLight.shadow.map) {
+                    sunLight.shadow.map.dispose();
+                    sunLight.shadow.map = null;
+                }
+                sunLight.shadow.needsUpdate = true;
+            }
+        }
+
+        const treeDensity = clamp(typeof preset.treeDensity === 'number' ? preset.treeDensity : 1.0, 0.25, 1.0);
+        const outerVisible = Boolean(preset.treeOuterVisible);
+        for (let i = 0; i < scalableForestMeshes.length; i++) {
+            const entry = scalableForestMeshes[i];
+            if (entry.tier === 'outer') {
+                entry.inst.visible = outerVisible;
+                entry.inst.count = entry.maxCount;
+            } else {
+                entry.inst.visible = true;
+                entry.inst.count = Math.max(1, Math.round(entry.maxCount * treeDensity));
+                entry.inst.castShadow = Boolean(shadowsOn && entry.isHeroShadow);
+            }
+        }
+
+        const crowdDensity = clamp(typeof preset.crowdDensity === 'number' ? preset.crowdDensity : 1.0, 0.25, 1.0);
+        for (let i = 0; i < scalableCrowdMeshes.length; i++) {
+            const entry = scalableCrowdMeshes[i];
+            entry.inst.count = Math.max(1, Math.round(entry.maxCount * crowdDensity));
+        }
+
+        const rainScale = clamp(typeof preset.rainScale === 'number' ? preset.rainScale : 1.0, 0.2, 1.0);
+        activeRainCount = Math.max(80, Math.round(RAIN_COUNT * rainScale));
+        if (typeof rainGeo.setDrawRange === 'function') {
+            rainGeo.setDrawRange(0, activeRainCount * 2);
         }
     }
 
@@ -4634,7 +4684,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             const arr = posAttr.array;
             const streakLen = 0.85 * fallFactor;
             const windX = -3.2 * safeDt;
-            for (let i = 0; i < RAIN_COUNT; i++) {
+            for (let i = 0; i < activeRainCount; i++) {
                 rainRelY[i] -= rainSpeed[i] * safeDt;
                 rainRelX[i] += windX;
                 if (rainRelY[i] < 0) {
@@ -4692,6 +4742,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
     return {
         applyWeather,
+        setQuality,
         update,
         sunLight,
         emitParticles,

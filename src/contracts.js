@@ -908,6 +908,69 @@ export const WEATHER_PRESETS = Object.freeze({
     })
 });
 
+export const GRAPHICS_PRESETS = Object.freeze({
+    ultra: Object.freeze({
+        id: 'ultra',
+        label: 'ULTRA',
+        maxDpr: 1.5,
+        minDpr: 1.0,
+        postMode: 'full',
+        shadows: true,
+        shadowMapSize: 2048,
+        treeOuterVisible: true,
+        treeDensity: 1.0,
+        crowdDensity: 1.0,
+        rainScale: 1.0,
+        cameraFar: 2200,
+        cockpitHudHz: 30
+    }),
+    high: Object.freeze({
+        id: 'high',
+        label: 'HIGH',
+        maxDpr: 1.35,
+        minDpr: 0.90,
+        postMode: 'full',
+        shadows: true,
+        shadowMapSize: 1536,
+        treeOuterVisible: true,
+        treeDensity: 1.0,
+        crowdDensity: 1.0,
+        rainScale: 1.0,
+        cameraFar: 2000,
+        cockpitHudHz: 25
+    }),
+    medium: Object.freeze({
+        id: 'medium',
+        label: 'MED',
+        maxDpr: 1.0,
+        minDpr: 0.72,
+        postMode: 'lite',
+        shadows: true,
+        shadowMapSize: 1024,
+        treeOuterVisible: false,
+        treeDensity: 0.85,
+        crowdDensity: 0.70,
+        rainScale: 0.55,
+        cameraFar: 1500,
+        cockpitHudHz: 15
+    }),
+    low: Object.freeze({
+        id: 'low',
+        label: 'LOW',
+        maxDpr: 0.80,
+        minDpr: 0.55,
+        postMode: 'direct',
+        shadows: false,
+        shadowMapSize: 512,
+        treeOuterVisible: false,
+        treeDensity: 0.50,
+        crowdDensity: 0.40,
+        rainScale: 0.30,
+        cameraFar: 1100,
+        cockpitHudHz: 10
+    })
+});
+
 export const DRIVE_MODES = Object.freeze({
     strada: Object.freeze({
         id: 'strada',
@@ -1286,6 +1349,7 @@ export const SIM_EVENTS = Object.freeze({
     DRIVE_MODE_CHANGED: 'car:driveModeChanged',
     CAR_RESET: 'car:reset',
     WEATHER_CHANGED: 'env:weatherChanged',
+    GRAPHICS_CHANGED: 'gfx:graphicsChanged',
     AUDIO_MUTE_CHANGED: 'audio:muteChanged'
 });
 
@@ -1298,6 +1362,8 @@ function createSimBus() {
         cameraMode: 'chase',
         weather: 'day',
         driveMode: 'sport',
+        graphicsMode: 'auto',
+        graphicsTier: 'high',
         hoodOpen: false,
         headlightsOn: false,
         racePhase: 'idle',
@@ -1352,6 +1418,13 @@ function createSimBus() {
         if ('weather' in patch) emit(SIM_EVENTS.WEATHER_CHANGED, { weather: state.weather, preset: WEATHER_PRESETS[state.weather] });
         if ('driveMode' in patch) emit(SIM_EVENTS.DRIVE_MODE_CHANGED, { driveMode: state.driveMode, preset: DRIVE_MODES[state.driveMode] });
         if ('carColor' in patch) emit(SIM_EVENTS.COLOR_CHANGED, { colorKey: state.carColor });
+        if ('graphicsMode' in patch || 'graphicsTier' in patch) {
+            emit(SIM_EVENTS.GRAPHICS_CHANGED, {
+                graphicsMode: state.graphicsMode,
+                graphicsTier: state.graphicsTier,
+                preset: GRAPHICS_PRESETS[state.graphicsTier]
+            });
+        }
         if ('audioMuted' in patch) emit(SIM_EVENTS.AUDIO_MUTE_CHANGED, { muted: state.audioMuted });
     }
 
