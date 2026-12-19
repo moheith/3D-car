@@ -322,7 +322,13 @@ export function createShaderSystem(simBus = SimBus) {
         uWindStrength: { value: 0.75 },
         uSunsetMix: { value: 0.0 },
         uNightMix: { value: 0.0 },
-        uCinemaGrade: { value: 0.0 }
+        uCinemaGrade: { value: 0.0 },
+        uSunDir: { value: new THREE.Vector3(0.396, 0.788, -0.472).normalize() },
+        uPlanarReflTex: { value: null },
+        uPlanarReflMatrix: { value: new THREE.Matrix4() },
+        uPlanarReflActive: { value: 0.0 },
+        uPlanarReflY: { value: 0.0 },
+        uPlanarReflStrength: { value: 1.0 }
     };
 
     /** @type {Set<{ setWeather?: Function, uniforms?: Object }>} */
@@ -338,6 +344,25 @@ export function createShaderSystem(simBus = SimBus) {
         currentWeatherKey = key;
         sharedUniforms.uSunsetMix.value = (key === 'sunset') ? 1.0 : 0.0;
         sharedUniforms.uNightMix.value = (key === 'night') ? 1.0 : 0.0;
+        const p = WEATHER_PRESETS[key];
+        if (p && Array.isArray(p.sunDir) && p.sunDir.length === 3) {
+            sharedUniforms.uSunDir.value.set(p.sunDir[0], p.sunDir[1], p.sunDir[2]).normalize();
+        }
+    }
+
+    function setPlanarReflection(tex, textureMatrix, planeY = 0.0, active = false, strength = 1.0) {
+        sharedUniforms.uPlanarReflTex.value = active && tex ? tex : null;
+        if (textureMatrix && active) {
+            sharedUniforms.uPlanarReflMatrix.value.copy(textureMatrix);
+        }
+        sharedUniforms.uPlanarReflY.value = typeof planeY === 'number' && Number.isFinite(planeY) ? planeY : 0.0;
+        sharedUniforms.uPlanarReflActive.value = (active && tex) ? 1.0 : 0.0;
+        sharedUniforms.uPlanarReflStrength.value = clamp(typeof strength === 'number' ? strength : 1.0, 0.0, 2.0);
+    }
+
+    function setSunDirection(dir) {
+        if (!dir) return;
+        sharedUniforms.uSunDir.value.set(dir.x || 0, dir.y || 1, dir.z || 0).normalize();
     }
 
     // Sync initial weather from SimBus if available
@@ -494,23 +519,23 @@ export function createShaderSystem(simBus = SimBus) {
 
         function applyBloomTuning(key) {
             const cinema = cinemaGradeEnabled;
-            bloomPass.radius = cinema ? 0.46 : 0.32;
+            bloomPass.radius = cinema ? 0.40 : 0.28;
             if (key === 'night') {
-                bloomPass.strength = cinema ? 0.34 : 0.26;
-                bloomPass.threshold = cinema ? 1.24 : 1.48;
-                speedPass.uniforms.uVignette.value = cinema ? 0.32 : 0.30;
+                bloomPass.strength = cinema ? 0.30 : 0.24;
+                bloomPass.threshold = cinema ? 1.28 : 1.48;
+                speedPass.uniforms.uVignette.value = cinema ? 0.30 : 0.26;
             } else if (key === 'sunset') {
-                bloomPass.strength = cinema ? 0.24 : 0.18;
-                bloomPass.threshold = cinema ? 1.52 : 1.62;
-                speedPass.uniforms.uVignette.value = cinema ? 0.28 : 0.25;
+                bloomPass.strength = cinema ? 0.22 : 0.15;
+                bloomPass.threshold = cinema ? 1.74 : 1.82;
+                speedPass.uniforms.uVignette.value = cinema ? 0.26 : 0.22;
             } else if (key === 'rain') {
                 bloomPass.strength = cinema ? 0.24 : 0.18;
-                bloomPass.threshold = cinema ? 1.40 : 1.62;
-                speedPass.uniforms.uVignette.value = cinema ? 0.30 : 0.28;
+                bloomPass.threshold = cinema ? 1.50 : 1.66;
+                speedPass.uniforms.uVignette.value = cinema ? 0.28 : 0.25;
             } else {
-                bloomPass.strength = cinema ? 0.22 : 0.16;
-                bloomPass.threshold = cinema ? 1.44 : 1.68;
-                speedPass.uniforms.uVignette.value = cinema ? 0.24 : 0.22;
+                bloomPass.strength = cinema ? 0.18 : 0.14;
+                bloomPass.threshold = cinema ? 1.82 : 1.94;
+                speedPass.uniforms.uVignette.value = cinema ? 0.22 : 0.19;
             }
         }
 
@@ -1086,9 +1111,10 @@ export function createShaderSystem(simBus = SimBus) {
         mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
         mat.userData.uNightMix = sharedUniforms.uNightMix;
         mat.userData.uPuddleMap = puddleUniform;
-        mat.userData.shaderKey = 'apex_wet_asphalt_v3';
+        mat.userData.uPlanarReflTex = sharedUniforms.uPlanarReflTex;
+        mat.userData.shaderKey = 'apex_wet_asphalt_v4';
 
-        mat.customProgramCacheKey = () => (puddleMap ? 'apex_wet_asphalt_tex_v3' : 'apex_wet_asphalt_proc_v3');
+        mat.customProgramCacheKey = () => (puddleMap ? 'apex_wet_asphalt_tex_v4' : 'apex_wet_asphalt_proc_v4');
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
@@ -1096,13 +1122,20 @@ export function createShaderSystem(simBus = SimBus) {
             shader.uniforms.uNightMix = sharedUniforms.uNightMix;
             shader.uniforms.uPuddleMap = puddleUniform;
             shader.uniforms.uHasPuddleMap = { value: puddleMap ? 1.0 : 0.0 };
+            shader.uniforms.uPlanarReflTex = sharedUniforms.uPlanarReflTex;
+            shader.uniforms.uPlanarReflMatrix = sharedUniforms.uPlanarReflMatrix;
+            shader.uniforms.uPlanarReflActive = sharedUniforms.uPlanarReflActive;
+            shader.uniforms.uPlanarReflY = sharedUniforms.uPlanarReflY;
+            shader.uniforms.uPlanarReflStrength = sharedUniforms.uPlanarReflStrength;
 
             shader.vertexShader = shader.vertexShader
                 .replace(
                     '#include <common>',
                     /* glsl */`#include <common>
+                    uniform mat4 uPlanarReflMatrix;
                     varying vec3 vAsphaltWorldPos;
-                    varying vec2 vAsphaltUv;`
+                    varying vec2 vAsphaltUv;
+                    varying vec4 vPlanarReflUv;`
                 )
                 .replace(
                     '#include <project_vertex>',
@@ -1113,7 +1146,8 @@ export function createShaderSystem(simBus = SimBus) {
                         asphaltWp = instanceMatrix * asphaltWp;
                     #endif
                     asphaltWp = modelMatrix * asphaltWp;
-                    vAsphaltWorldPos = asphaltWp.xyz;`
+                    vAsphaltWorldPos = asphaltWp.xyz;
+                    vPlanarReflUv = uPlanarReflMatrix * asphaltWp;`
                 );
 
             shader.fragmentShader = shader.fragmentShader
@@ -1126,8 +1160,13 @@ export function createShaderSystem(simBus = SimBus) {
                     uniform float uNightMix;
                     uniform float uHasPuddleMap;
                     uniform sampler2D uPuddleMap;
+                    uniform sampler2D uPlanarReflTex;
+                    uniform float uPlanarReflActive;
+                    uniform float uPlanarReflY;
+                    uniform float uPlanarReflStrength;
                     varying vec3 vAsphaltWorldPos;
                     varying vec2 vAsphaltUv;
+                    varying vec4 vPlanarReflUv;
 
                     float hashAsphalt(vec2 p) {
                         vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -1207,26 +1246,30 @@ export function createShaderSystem(simBus = SimBus) {
                     float grooveR = exp(-pow((trackCross - 0.64) / 0.115, 2.0));
                     float grooveMask = grooveL + grooveR;
                     float brakeZonePatch = smoothstep(0.42, 0.78, noiseAsphalt(vAsphaltWorldPos.xz * 0.024 + vec2(4.2, -1.7)));
-                    float rubberDarken = grooveMask * (0.09 + 0.14 * brakeZonePatch);
+                    float rubberDarken = grooveMask * (0.12 + 0.15 * brakeZonePatch);
 
                     // Soften repetitive texture grid contrast gently while injecting rich organic aggregate
                     float avgLum = dot(diffuseColor.rgb, vec3(0.3333));
-                    diffuseColor.rgb = mix(vec3(avgLum), diffuseColor.rgb, 0.72);
-                    diffuseColor.rgb *= (0.85 + 0.25 * macroPatch) * (0.90 + 0.19 * microWear) * (0.94 + 0.12 * fineAggregate);
+                    diffuseColor.rgb = mix(vec3(avgLum), diffuseColor.rgb, 0.68);
+                    diffuseColor.rgb *= (0.82 + 0.26 * macroPatch) * (0.89 + 0.20 * microWear) * (0.93 + 0.14 * fineAggregate);
                     diffuseColor.rgb *= (1.0 - rubberDarken);
+                    // Deepen evening/sunset asphalt subtly so warm golden highlights & red paint pop dramatically
+                    diffuseColor.rgb *= mix(0.92, 0.64, clamp(uSunsetMix * 0.8 + uNightMix * 0.6, 0.0, 1.0));
 
                     float wetnessClamped = clamp(uWetness, 0.0, 1.0);
-                    if (wetnessClamped > 0.03) {
-                        float rawPuddle = evalPuddleMask(vAsphaltWorldPos);
-                        float puddleThreshold = mix(0.95, 0.38, wetnessClamped);
-                        float puddleFactor = smoothstep(puddleThreshold, puddleThreshold + 0.13, rawPuddle) * smoothstep(0.10, 0.35, wetnessClamped);
-                        // Sharpened damp porous shoreline transition ring around puddle boundaries
-                        float shoreRing = smoothstep(0.02, 0.26, puddleFactor) * (1.0 - smoothstep(0.32, 0.88, puddleFactor));
+                    // Smooth continuous damp sheen for Sunset/Night (0..0.42) — NO milky blotches!
+                    float eveningDamp = smoothstep(0.04, 0.42, wetnessClamped);
+                    diffuseColor.rgb *= mix(1.0, 0.72, eveningDamp * 0.65);
 
-                        // Darken porous wet aggregate and enrich specular contrast in standing puddles
-                        float dampFactor = smoothstep(0.03, 0.65, wetnessClamped);
-                        diffuseColor.rgb *= mix(1.0, 0.42, dampFactor);
-                        diffuseColor.rgb *= mix(1.0, 0.64, puddleFactor);
+                    // Standing mirror puddles appear ONLY in genuine rain (> 0.44)
+                    float rainMask = smoothstep(0.44, 0.78, wetnessClamped);
+                    if (rainMask > 0.01) {
+                        float rawPuddle = evalPuddleMask(vAsphaltWorldPos);
+                        float puddleThreshold = mix(0.76, 0.36, rainMask);
+                        float puddleFactor = smoothstep(puddleThreshold, puddleThreshold + 0.16, rawPuddle) * rainMask;
+                        float shoreRing = smoothstep(0.02, 0.28, puddleFactor) * (1.0 - smoothstep(0.34, 0.88, puddleFactor));
+                        diffuseColor.rgb *= mix(1.0, 0.56, rainMask);
+                        diffuseColor.rgb *= mix(1.0, 0.62, puddleFactor);
                         diffuseColor.rgb *= (1.0 - shoreRing * 0.22);
                     }`
                 )
@@ -1234,48 +1277,88 @@ export function createShaderSystem(simBus = SimBus) {
                     '#include <roughnessmap_fragment>',
                     /* glsl */`#include <roughnessmap_fragment>
                     vec2 rotXZR = mat2(0.80, -0.60, 0.60, 0.80) * vAsphaltWorldPos.xz;
-                    float patchRough = noiseAsphalt(rotXZR * 0.09);
+                    float patchRough = fbmAsphalt(rotXZR * 0.065);
                     float fineGrainRough = (noiseAsphalt(rotXZR * 18.0) - 0.5) * 0.08;
                     float trackCrossR = clamp(vAsphaltUv.x / 3.5, 0.0, 1.0);
-                    float rubberPolished = (exp(-pow((trackCrossR - 0.36) / 0.115, 2.0)) + exp(-pow((trackCrossR - 0.64) / 0.115, 2.0))) * 0.05;
-                    roughnessFactor = clamp(roughnessFactor * (0.90 + 0.20 * patchRough) + fineGrainRough - rubberPolished, 0.18, 0.98);
+                    float rubberPolished = (exp(-pow((trackCrossR - 0.36) / 0.115, 2.0)) + exp(-pow((trackCrossR - 0.64) / 0.115, 2.0))) * 0.12;
+                    roughnessFactor = clamp(roughnessFactor * (0.86 + 0.22 * patchRough) + fineGrainRough - rubberPolished, 0.16, 0.96);
 
                     float wClampedR = clamp(uWetness, 0.0, 1.0);
-                    if (wClampedR > 0.03) {
+                    float eveningDampR = smoothstep(0.04, 0.42, wClampedR);
+                    // Broad silky evening asphalt sheen (mirrors golden sun cleanly without cutout blotches)
+                    float macroSheen = smoothstep(0.28, 0.72, patchRough);
+                    roughnessFactor = mix(roughnessFactor, mix(0.20, 0.46, macroSheen), eveningDampR * 0.78);
+
+                    float rainMaskR = smoothstep(0.44, 0.78, wClampedR);
+                    if (rainMaskR > 0.01) {
                         float pRawR = evalPuddleMask(vAsphaltWorldPos);
-                        float pThreshR = mix(0.95, 0.38, wClampedR);
-                        float pFactorR = smoothstep(pThreshR, pThreshR + 0.13, pRawR) * smoothstep(0.10, 0.35, wClampedR);
-                        float shoreRingR = smoothstep(0.02, 0.26, pFactorR) * (1.0 - smoothstep(0.32, 0.88, pFactorR));
-                        float dampRough = mix(roughnessFactor, min(roughnessFactor, 0.29), smoothstep(0.05, 0.70, wClampedR));
-                        dampRough = mix(dampRough, 0.18, shoreRingR * 0.65);
-                        // Mirror-like smooth standing puddles (roughness ~ 0.04)
-                        roughnessFactor = mix(dampRough, 0.04, pFactorR);
+                        float pThreshR = mix(0.76, 0.36, rainMaskR);
+                        float pFactorR = smoothstep(pThreshR, pThreshR + 0.16, pRawR) * rainMaskR;
+                        float shoreRingR = smoothstep(0.02, 0.28, pFactorR) * (1.0 - smoothstep(0.34, 0.88, pFactorR));
+                        float dampRough = mix(roughnessFactor, min(roughnessFactor, 0.24), rainMaskR);
+                        dampRough = mix(dampRough, 0.14, shoreRingR * 0.65);
+                        roughnessFactor = mix(dampRough, 0.035, pFactorR);
                     }`
                 )
                 .replace(
                     '#include <normal_fragment_maps>',
                     /* glsl */`#include <normal_fragment_maps>
                     float wClampedN = clamp(uWetness, 0.0, 1.0);
+                    float roadNdv = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
                     if (wClampedN > 0.03) {
-                        // Grazing Fresnel water film sheen smoothing across wet tarmac
-                        float roadNdv = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
-                        float waterFilmFresnel = pow(1.0 - roadNdv, 3.6);
-                        roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.08), waterFilmFresnel * wClampedN * 0.62);
+                        // Grazing Fresnel water film sheen smoothing across damp/wet tarmac
+                        float waterFilmFresnel = pow(1.0 - roadNdv, 3.2);
+                        roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.07), waterFilmFresnel * smoothstep(0.04, 0.50, wClampedN) * 0.72);
 
-                        if (wClampedN > 0.10) {
+                        float rainMaskN = smoothstep(0.44, 0.78, wClampedN);
+                        if (rainMaskN > 0.02) {
                             float pRawN = evalPuddleMask(vAsphaltWorldPos);
-                            float pThreshN = mix(0.95, 0.38, wClampedN);
-                            float pFactorN = smoothstep(pThreshN, pThreshN + 0.13, pRawN) * smoothstep(0.10, 0.35, wClampedN);
+                            float pThreshN = mix(0.76, 0.36, rainMaskN);
+                            float pFactorN = smoothstep(pThreshN, pThreshN + 0.16, pRawN) * rainMaskN;
                             if (pFactorN > 0.02) {
-                                // Flatten rough aggregate grain inside damp sheen & only add raindrop ripples during active rain (> 0.45)
                                 vec3 flatN = mix(normal, nonPerturbedNormal, pFactorN * 0.92);
-                                float rainRipMask = smoothstep(0.45, 0.75, wClampedN);
-                                vec2 rippleG = evalRainRippleGrad(vAsphaltWorldPos.xz, uTime) * pFactorN * rainRipMask * 0.16;
+                                vec2 rippleG = evalRainRippleGrad(vAsphaltWorldPos.xz, uTime) * pFactorN * rainMaskN * 0.16;
                                 vec3 viewRipple = (viewMatrix * vec4(rippleG.x, 0.0, rippleG.y, 0.0)).xyz;
                                 normal = normalize(flatN + viewRipple);
                             }
                         }
                     }`
+                )
+                .replace(
+                    '#include <opaque_fragment>',
+                    /* glsl */`// Real-time planar track reflection (cars, glowing brake lights, gantry, floodlights & clouds!)
+                    if (uPlanarReflActive > 0.5 && vPlanarReflUv.w > 0.001) {
+                        float yDelta = abs(vAsphaltWorldPos.y - uPlanarReflY);
+                        float planeValid = 1.0 - smoothstep(0.32, 1.15, yDelta);
+                        if (planeValid > 0.01) {
+                            vec2 projUv = vPlanarReflUv.xy / vPlanarReflUv.w;
+                            // Subtle organic tarmac grain distortion (stronger on rough dry patches, crisp in puddles!)
+                            float wetR = clamp(uWetness, 0.0, 1.0);
+                            float rainMaskP = smoothstep(0.44, 0.78, wetR);
+                            float puddleBoost = 0.0;
+                            if (rainMaskP > 0.02) {
+                                float pRawP = evalPuddleMask(vAsphaltWorldPos);
+                                float pThreshP = mix(0.76, 0.36, rainMaskP);
+                                puddleBoost = smoothstep(pThreshP, pThreshP + 0.16, pRawP) * rainMaskP;
+                            }
+                            vec2 microDist = vec2(
+                                noiseAsphalt(vAsphaltWorldPos.xz * 2.1) - 0.5,
+                                noiseAsphalt(vAsphaltWorldPos.xz * 2.1 + vec2(7.3, 19.1)) - 0.5
+                            ) * mix(0.016, 0.0025, puddleBoost) * (0.45 + 0.55 * roughnessFactor);
+                            vec2 reflUv = clamp(projUv + microDist, vec2(0.002), vec2(0.998));
+                            float edgeFade = smoothstep(0.0, 0.06, projUv.x) * (1.0 - smoothstep(0.94, 1.0, projUv.x))
+                                           * smoothstep(0.0, 0.06, projUv.y) * (1.0 - smoothstep(0.94, 1.0, projUv.y));
+                            vec3 reflCol = texture2D(uPlanarReflTex, reflUv).rgb;
+                            float ndvP = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+                            float fresnelP = 0.04 + 0.96 * pow(1.0 - ndvP, 3.3);
+                            float sheenWeight = mix(0.14, 0.52, smoothstep(0.06, 0.45, wetR));
+                            sheenWeight = mix(sheenWeight, 0.78, puddleBoost);
+                            float reflMix = clamp(fresnelP * sheenWeight * planeValid * edgeFade * uPlanarReflStrength, 0.0, 0.72);
+                            // Soft-knee blend preserves crisp shadows under tires while gleaming with golden car/gantry reflections
+                            outgoingLight = mix(outgoingLight, reflCol * 0.96, reflMix);
+                        }
+                    }
+                    #include <opaque_fragment>`
                 );
         };
 
@@ -1299,18 +1382,23 @@ export function createShaderSystem(simBus = SimBus) {
             normalMap,
             normalScale: new THREE.Vector2(0.85, 0.85),
             roughnessMap,
-            roughness: 0.90,
-            metalness: 0.01
+            roughness: 0.92,
+            metalness: 0.0,
+            envMapIntensity: 0.28
         });
 
         mat.userData.uTime = sharedUniforms.uTime;
         mat.userData.uWetness = sharedUniforms.uWetness;
-        mat.userData.shaderKey = 'apex_terrain_biome_v2';
-        mat.customProgramCacheKey = () => (map ? 'apex_terrain_biome_tex_v2' : 'apex_terrain_biome_proc_v2');
+        mat.userData.uNightMix = sharedUniforms.uNightMix;
+        mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
+        mat.userData.shaderKey = 'apex_terrain_biome_v3';
+        mat.customProgramCacheKey = () => (map ? 'apex_terrain_biome_tex_v3' : 'apex_terrain_biome_proc_v3');
 
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
+            shader.uniforms.uNightMix = sharedUniforms.uNightMix;
+            shader.uniforms.uSunsetMix = sharedUniforms.uSunsetMix;
 
             shader.vertexShader = shader.vertexShader
                 .replace(
@@ -1341,6 +1429,8 @@ export function createShaderSystem(simBus = SimBus) {
                     /* glsl */`#include <common>
                     uniform float uTime;
                     uniform float uWetness;
+                    uniform float uNightMix;
+                    uniform float uSunsetMix;
                     varying vec3 vTerrWorldPos;
                     varying vec3 vTerrWorldNormal;
 
@@ -1398,16 +1488,16 @@ export function createShaderSystem(simBus = SimBus) {
                     float midDetail = noiseTerr(worldXZ * 0.085);
                     float fineGrain = noiseTerr(worldXZ * 0.52);
 
-                    // Enriched emerald clover & sunlit ochre palette contrast
-                    vec3 deepEmerald = vec3(0.54, 0.98, 0.52);
-                    vec3 emeraldClover = vec3(0.74, 1.24, 0.66);
-                    vec3 sunlitOchre = vec3(1.34, 1.05, 0.58);
-                    vec3 soilPatch = vec3(0.88, 0.72, 0.50);
+                    // Enriched emerald clover & sunlit Tuscan olive palette (zero sandy blowout!)
+                    vec3 deepEmerald = vec3(0.46, 0.88, 0.44);
+                    vec3 emeraldClover = vec3(0.64, 1.12, 0.54);
+                    vec3 sunlitOchre = vec3(0.96, 0.88, 0.50);
+                    vec3 soilPatch = vec3(0.76, 0.64, 0.44);
 
                     float cloverRich = smoothstep(0.22, 0.72, midDetail);
                     vec3 cloverTone = mix(deepEmerald, emeraldClover, cloverRich);
-                    float ochreMix = smoothstep(0.40, 0.76, macroBiome);
-                    float soilMix = smoothstep(0.64, 0.90, midDetail) * 0.45;
+                    float ochreMix = smoothstep(0.48, 0.84, macroBiome) * 0.58;
+                    float soilMix = smoothstep(0.68, 0.94, midDetail) * 0.35;
                     vec3 meadowTint = mix(cloverTone, sunlitOchre, ochreMix);
                     meadowTint = mix(meadowTint, soilPatch, soilMix);
 
@@ -1419,7 +1509,7 @@ export function createShaderSystem(simBus = SimBus) {
                     // Limestone/granite rocky slope exposure on steeper hillside embankments
                     float slope = 1.0 - clamp(abs(vTerrWorldNormal.y), 0.0, 1.0);
                     float rockMask = smoothstep(0.055, 0.26, slope) * smoothstep(2.5, 16.0, vTerrWorldPos.y + midDetail * 5.0);
-                    vec3 limestoneRock = vec3(0.28, 0.27, 0.24) * (0.82 + 0.36 * fineGrain);
+                    vec3 limestoneRock = vec3(0.24, 0.23, 0.20) * (0.82 + 0.36 * fineGrain);
                     diffuseColor.rgb = mix(diffuseColor.rgb, limestoneRock, rockMask * 0.85);
 
                     // Gentle drifting macro cloud shadows sweeping across valley & hillsides
@@ -1427,18 +1517,22 @@ export function createShaderSystem(simBus = SimBus) {
                     float cloudShadow = 0.83 + 0.17 * smoothstep(0.34, 0.66, cloudNoise);
                     diffuseColor.rgb *= cloudShadow;
 
-                    // Rain wetness: rich dark turf & saturated damp soil
-                    float wetT = clamp(uWetness, 0.0, 1.0);
-                    diffuseColor.rgb *= mix(1.0, 0.56, wetT * 0.85);`
+                    // Rain wetness gated strictly to actual rain (>0.42) so dry Sunset/Night grass never looks glossy!
+                    float rainTerr = smoothstep(0.42, 0.92, clamp(uWetness, 0.0, 1.0));
+                    diffuseColor.rgb *= mix(1.0, 0.60, rainTerr * 0.82);
+                    diffuseColor.rgb *= mix(1.0, 0.88, clamp(uSunsetMix, 0.0, 1.0));
+                    diffuseColor.rgb *= mix(1.0, 0.42, clamp(uNightMix, 0.0, 1.0));`
                 )
                 .replace(
                     '#include <roughnessmap_fragment>',
                     /* glsl */`#include <roughnessmap_fragment>
-                    float wetTR = clamp(uWetness, 0.0, 1.0);
-                    if (wetTR > 0.02) {
-                        float mudDamp = smoothstep(0.45, 0.75, noiseTerr(vTerrWorldPos.xz * 0.085));
-                        float targetWetRough = mix(0.54, 0.26, mudDamp);
-                        roughnessFactor = mix(roughnessFactor, targetWetRough, wetTR * 0.78);
+                    // Keep grass matte in dry Day/Sunset/Night (prevents sky-mirror cyan/sand blowout!)
+                    roughnessFactor = clamp(roughnessFactor, 0.86, 0.98);
+                    float rainTerrR = smoothstep(0.42, 0.92, clamp(uWetness, 0.0, 1.0));
+                    if (rainTerrR > 0.02) {
+                        float mudDamp = smoothstep(0.50, 0.82, noiseTerr(vTerrWorldPos.xz * 0.085));
+                        float targetWetRough = mix(0.84, 0.68, mudDamp);
+                        roughnessFactor = mix(roughnessFactor, targetWetRough, rainTerrR * 0.72);
                     }`
                 )
                 .replace(
@@ -1791,15 +1885,17 @@ export function createShaderSystem(simBus = SimBus) {
         mat.userData._apexFoliageWind = true;
         mat.userData.uTime = sharedUniforms.uTime;
         mat.userData.uWetness = sharedUniforms.uWetness;
+        mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
         mat.userData.uNightMix = sharedUniforms.uNightMix;
         mat.userData.uWindStrength = sharedUniforms.uWindStrength;
+        mat.userData.uSunDir = sharedUniforms.uSunDir;
         mat.userData.uCustomNormals = uCustomNormals;
         mat.userData.uMipCoverageBoost = uMipCoverageBoost;
-        mat.userData.shaderKey = 'apex_foliage_wind_v3';
+        mat.userData.shaderKey = 'apex_foliage_wind_v4';
 
         mat.customProgramCacheKey = () => {
             const baseKey = prevCacheKey ? prevCacheKey.call(mat) : '';
-            const suffix = `apex_foliage_wind_v3_${uCustomNormals.value ? 'cn1' : 'cn0'}_${uMipCoverageBoost.value ? 'mc1' : 'mc0'}`;
+            const suffix = `apex_foliage_wind_v4_${uCustomNormals.value ? 'cn1' : 'cn0'}_${uMipCoverageBoost.value ? 'mc1' : 'mc0'}`;
             return baseKey ? `${baseKey}|${suffix}` : suffix;
         };
 
@@ -1810,8 +1906,10 @@ export function createShaderSystem(simBus = SimBus) {
 
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
+            shader.uniforms.uSunsetMix = sharedUniforms.uSunsetMix;
             shader.uniforms.uNightMix = sharedUniforms.uNightMix;
             shader.uniforms.uWindStrength = sharedUniforms.uWindStrength;
+            shader.uniforms.uSunDir = sharedUniforms.uSunDir;
             shader.uniforms.uCustomNormals = uCustomNormals;
             shader.uniforms.uMipCoverageBoost = uMipCoverageBoost;
 
@@ -1822,6 +1920,7 @@ export function createShaderSystem(simBus = SimBus) {
                         /* glsl */`#include <common>
                         uniform float uTime;
                         uniform float uWindStrength;
+                        varying vec3 vFoliageWorldPos;
                         varying vec3 vFoliageWorldNormal;`
                     )
                     .replace(
@@ -1846,6 +1945,11 @@ export function createShaderSystem(simBus = SimBus) {
                     .replace(
                         '#include <project_vertex>',
                         /* glsl */`#include <project_vertex>
+                        vec4 foliageWp = vec4(transformed, 1.0);
+                        #ifdef USE_INSTANCING
+                            foliageWp = instanceMatrix * foliageWp;
+                        #endif
+                        vFoliageWorldPos = (modelMatrix * foliageWp).xyz;
                         vec3 foliageWn = objectNormal;
                         #ifdef USE_INSTANCING
                             foliageWn = mat3(instanceMatrix) * foliageWn;
@@ -1860,9 +1964,12 @@ export function createShaderSystem(simBus = SimBus) {
                         '#include <common>',
                         /* glsl */`#include <common>
                         uniform float uWetness;
+                        uniform float uSunsetMix;
                         uniform float uNightMix;
+                        uniform vec3 uSunDir;
                         uniform bool uCustomNormals;
                         uniform bool uMipCoverageBoost;
+                        varying vec3 vFoliageWorldPos;
                         varying vec3 vFoliageWorldNormal;`
                     );
             }
@@ -1909,18 +2016,27 @@ export function createShaderSystem(simBus = SimBus) {
                         float sunBlend = clamp(foliageUp * 0.78 + foliageRim * 0.45, 0.0, 1.0);
 
                         float wetFoliage = clamp(uWetness, 0.0, 1.0);
+                        float sunsetFoliage = clamp(uSunsetMix, 0.0, 1.0);
                         float nightFoliage = clamp(uNightMix, 0.0, 1.0);
-                        float daySunScale = (1.0 - nightFoliage * 0.92) * (1.0 - wetFoliage * 0.58);
+                        float rainDim = smoothstep(0.42, 1.0, wetFoliage);
+                        float daySunScale = (1.0 - nightFoliage * 0.92) * (1.0 - rainDim * 0.52);
 
-                        vec3 sunlitOlive = vec3(1.06, 1.09, 0.92);
-                        vec3 creviceEmerald = vec3(0.84, 0.90, 0.85);
+                        vec3 sunlitOlive = mix(vec3(1.06, 1.09, 0.92), vec3(1.22, 0.96, 0.68), sunsetFoliage);
+                        vec3 creviceEmerald = mix(vec3(0.84, 0.90, 0.85), vec3(0.76, 0.72, 0.78), sunsetFoliage * 0.55);
                         vec3 foliageGrade = mix(creviceEmerald, sunlitOlive, sunBlend);
-                        foliageGrade *= mix(1.0, 0.68, wetFoliage * 0.65);
-                        foliageGrade *= mix(1.0, 0.78, nightFoliage);
+                        foliageGrade *= mix(1.0, 0.72, rainDim * 0.65);
+                        foliageGrade *= mix(1.0, 0.68, nightFoliage);
 
                         reflectedLight.directDiffuse *= foliageGrade;
                         reflectedLight.indirectDiffuse *= foliageGrade;
-                        reflectedLight.indirectDiffuse += diffuseColor.rgb * sunlitOlive * (0.04 + 0.075 * sunBlend) * daySunScale;`
+                        reflectedLight.indirectDiffuse += diffuseColor.rgb * sunlitOlive * (0.04 + 0.075 * sunBlend) * daySunScale;
+
+                        // Golden-hour & sunlit subsurface leaf translucency (backlit crown glow)
+                        vec3 fViewDirW = normalize(vFoliageWorldPos - cameraPosition);
+                        float backLit = pow(max(dot(fViewDirW, normalize(uSunDir)), 0.0), 3.0);
+                        float sssWrap = backLit * (0.35 + 0.65 * foliageUp) * (1.0 - rainDim * 0.8) * (1.0 - nightFoliage);
+                        vec3 sssTint = mix(vec3(0.55, 0.72, 0.22), vec3(1.15, 0.52, 0.16), sunsetFoliage);
+                        reflectedLight.directDiffuse += diffuseColor.rgb * sssTint * sssWrap * (0.28 + 0.52 * sunsetFoliage);`
                     );
             }
         };
@@ -2158,7 +2274,7 @@ export function createShaderSystem(simBus = SimBus) {
     }
 
     // ------------------------------------------------------------------------
-    // H. GEOLOGICAL MOUNTAIN STRATA SHADER (apex_mountain_strata_v1)
+    // H. TRIPLANAR GEOLOGICAL MOUNTAIN STRATA SHADER (apex_mountain_strata_v2)
     // ------------------------------------------------------------------------
     function createMountainMaterial({
         colorHex = 0xffffff,
@@ -2174,21 +2290,23 @@ export function createShaderSystem(simBus = SimBus) {
             side: THREE.DoubleSide,
             roughness,
             metalness,
-            envMapIntensity: 0.88
+            envMapIntensity: 0.20
         });
 
         mat.userData.uTime = sharedUniforms.uTime;
         mat.userData.uWetness = sharedUniforms.uWetness;
         mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
         mat.userData.uNightMix = sharedUniforms.uNightMix;
-        mat.userData.shaderKey = 'apex_mountain_strata_v1';
+        mat.userData.uSunDir = sharedUniforms.uSunDir;
+        mat.userData.shaderKey = 'apex_mountain_strata_v2';
 
-        mat.customProgramCacheKey = () => (map ? 'apex_mountain_strata_tex_v1' : 'apex_mountain_strata_v1');
+        mat.customProgramCacheKey = () => (map ? 'apex_mountain_strata_tex_v2' : 'apex_mountain_strata_v2');
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
             shader.uniforms.uSunsetMix = sharedUniforms.uSunsetMix;
             shader.uniforms.uNightMix = sharedUniforms.uNightMix;
+            shader.uniforms.uSunDir = sharedUniforms.uSunDir;
 
             shader.vertexShader = shader.vertexShader
                 .replace(
@@ -2221,6 +2339,7 @@ export function createShaderSystem(simBus = SimBus) {
                     uniform float uWetness;
                     uniform float uSunsetMix;
                     uniform float uNightMix;
+                    uniform vec3 uSunDir;
                     varying vec3 vMtnWorldPos;
                     varying vec3 vMtnWorldNormal;
 
@@ -2245,69 +2364,128 @@ export function createShaderSystem(simBus = SimBus) {
                         float v = 0.0;
                         float a = 0.5;
                         mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-                        for (int i = 0; i < 2; i++) {
+                        for (int i = 0; i < 3; i++) {
                             v += a * noiseMtn(p);
-                            p = rot * p * 2.05 + vec2(19.3, 7.9);
-                            a *= 0.5;
+                            p = rot * p * 2.07 + vec2(19.3, 7.9);
+                            a *= 0.48;
                         }
                         return v;
                     }
 
-                    // Trig-free triangle-wave sedimentary strata & crag relief
-                    float evalMountainRelief(vec3 wp, float steep) {
-                        float warp = fbmMtn(wp.xz * 0.0042) * 9.0;
-                        float strataY = wp.y + warp;
-                        float bandA = 1.0 - abs(fract(strataY * 0.065) * 2.0 - 1.0);
-                        float bandB = 1.0 - abs(fract(strataY * 0.19) * 2.0 - 1.0);
-                        float crag = noiseMtn(vec2(wp.x + wp.z * 0.75, wp.y * 1.65) * 0.036);
-                        return (bandA * 0.52 + bandB * 0.28 + crag * 0.45 * steep);
+                    // True triplanar rock relief so vertical cliff faces never stretch UVs
+                    float evalTriplanarRock(vec3 wp, vec3 wn) {
+                        vec3 blend = pow(abs(wn), vec3(4.0));
+                        blend /= max(blend.x + blend.y + blend.z, 0.0001);
+                        float rx = fbmMtn(wp.zy * vec2(0.018, 0.052));
+                        float ry = fbmMtn(wp.xz * 0.016);
+                        float rz = fbmMtn(wp.xy * vec2(0.018, 0.052));
+                        return rx * blend.x + ry * blend.y + rz * blend.z;
+                    }
+
+                    float evalMountainRelief(vec3 wp, vec3 wn, float steep) {
+                        float warp = fbmMtn(wp.xz * 0.0055) * 28.0;
+                        float strataY = wp.y + warp + sin(wp.x * 0.011 + wp.z * 0.007) * 8.5;
+                        float bandA = 1.0 - abs(fract(strataY * 0.042) * 2.0 - 1.0);
+                        float bandB = 1.0 - abs(fract(strataY * 0.13) * 2.0 - 1.0);
+                        float triRock = evalTriplanarRock(wp * 1.45, wn);
+                        float fracture = abs(noiseMtn(wp.xz * 0.036 + wp.y * 0.028) - 0.5) * 2.0;
+                        return bandA * 0.14 + bandB * 0.06 + triRock * 0.86 + (1.0 - fracture) * 0.30 * steep;
                     }`
                 )
                 .replace(
                     '#include <color_fragment>',
                     /* glsl */`#include <color_fragment>
-                    float mtnSteep = smoothstep(0.18, 0.72, 1.0 - clamp(abs(vMtnWorldNormal.y), 0.0, 1.0));
-                    float strataSample = evalMountainRelief(vMtnWorldPos, mtnSteep);
-                    float fineRock = noiseMtn(vMtnWorldPos.xz * 0.055 + vec2(vMtnWorldPos.y * 0.08, 0.0));
+                    vec3 mtnN = normalize(vMtnWorldNormal);
+                    float mtnUp = clamp(mtnN.y, 0.0, 1.0);
+                    float mtnSteep = smoothstep(0.16, 0.68, 1.0 - mtnUp);
+                    float strataSample = evalMountainRelief(vMtnWorldPos, mtnN, mtnSteep);
+                    float macroNoise = fbmMtn(vMtnWorldPos.xz * 0.009);
+                    float fineRock = evalTriplanarRock(vMtnWorldPos * 2.8, mtnN);
 
-                    // Sedimentary limestone / warm Tuscan sandstone strata vs slate shadow crevices
-                    vec3 strataWarm = vec3(1.12, 1.02, 0.90);
-                    vec3 strataSlate = vec3(0.76, 0.79, 0.84);
-                    vec3 strataTint = mix(strataSlate, strataWarm, smoothstep(0.28, 0.82, strataSample));
-                    diffuseColor.rgb *= mix(vec3(1.0), strataTint, 0.25 + 0.55 * mtnSteep);
-                    diffuseColor.rgb *= (0.86 + 0.28 * fineRock);
+                    // Sub-alpine pine treeline -> organic dark Dolomite granite/slate crags -> high-summit snow caps
+                    vec3 pineCol = mix(vec3(0.06, 0.11, 0.05), vec3(0.11, 0.16, 0.08), macroNoise);
+                    vec3 strataWarm = vec3(0.24, 0.22, 0.20);
+                    vec3 strataSlate = vec3(0.11, 0.13, 0.17);
+                    vec3 graniteCol = mix(strataSlate, strataWarm, smoothstep(0.32, 0.84, strataSample));
+                    graniteCol *= (0.64 + 0.62 * fineRock);
 
-                    // Sunset alpenglow illuminating elevated rocky crests
+                    float distToCenter = length(vMtnWorldPos.xz);
+                    float isOuterRange = smoothstep(390.0, 580.0, distToCenter);
+                    float rockMix = clamp(mtnSteep * 1.25 + smoothstep(34.0, 74.0, vMtnWorldPos.y) * 0.80, 0.0, 1.0);
+                    vec3 geoCol = mix(pineCol, graniteCol, rockMix);
+
+                    // Crisp high-altitude snow caps & couloir ledges ONLY on lofty Dolomite summits (>196m!)
+                    float snowLine = 196.0 + macroNoise * 28.0 - (1.0 - mtnSteep) * 20.0;
+                    float snowMask = smoothstep(snowLine, snowLine + 24.0, vMtnWorldPos.y)
+                                   * smoothstep(0.46, 0.78, mtnUp + 0.16 * (1.0 - fineRock))
+                                   * isOuterRange;
+                    vec3 snowCol = mix(vec3(0.62, 0.68, 0.78), vec3(0.86, 0.89, 0.94), smoothstep(0.4, 0.9, mtnUp));
+                    geoCol = mix(geoCol, snowCol, snowMask * 0.85);
+
+                    // Dramatic directional rock-face relief so peaks never wash flat white
+                    float faceSun = dot(mtnN, normalize(uSunDir));
+                    geoCol *= (0.68 + 0.56 * smoothstep(-0.35, 0.65, faceSun));
+
+                    // Dominant procedural triplanar rock/snow palette (avoids bleached vertex color haze)
+                    diffuseColor.rgb = mix(diffuseColor.rgb * 0.48 * (0.76 + 0.48 * strataSample), geoCol, 0.82 + 0.14 * isOuterRange);
+
+                    // Sun-aligned Golden-Hour Alpenglow on high alpine rock & snow faces
                     float sunsetAmt = clamp(uSunsetMix, 0.0, 1.0);
+                    float sunDot = faceSun;
                     if (sunsetAmt > 0.01) {
-                        float altMask = smoothstep(26.0, 115.0, vMtnWorldPos.y);
-                        float sunSide = smoothstep(-0.15, 0.75, normalize(vMtnWorldNormal).x * 0.65 + 0.45);
-                        vec3 alpenglowTint = vec3(1.36, 0.86, 0.64);
-                        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * alpenglowTint, sunsetAmt * altMask * sunSide * 0.78);
+                        float altMask = smoothstep(34.0, 128.0, vMtnWorldPos.y);
+                        float sunSide = smoothstep(-0.14, 0.64, sunDot);
+                        vec3 alpenglowTint = mix(vec3(1.42, 0.76, 0.48), vec3(1.52, 0.92, 0.60), snowMask);
+                        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * alpenglowTint, sunsetAmt * altMask * sunSide * 0.88);
+                        vec3 alpineShadow = vec3(0.64, 0.62, 0.84);
+                        diffuseColor.rgb *= mix(vec3(1.0), alpineShadow, sunsetAmt * (1.0 - sunSide) * 0.46);
                     }
 
-                    // Rain wetness & Night crest darkening
-                    diffuseColor.rgb *= mix(1.0, 0.60, clamp(uWetness, 0.0, 1.0) * 0.75);
-                    diffuseColor.rgb *= mix(1.0, 0.16, clamp(uNightMix, 0.0, 1.0));`
+                    // Rain wetness darkening (skip blotching in dry Sunset)
+                    float rainMtn = smoothstep(0.40, 1.0, clamp(uWetness, 0.0, 1.0));
+                    diffuseColor.rgb *= mix(1.0, 0.62, rainMtn * 0.78);
+                    diffuseColor.rgb *= mix(1.0, 0.24, clamp(uNightMix, 0.0, 1.0));`
+                )
+                .replace(
+                    '#include <emissivemap_fragment>',
+                    /* glsl */`#include <emissivemap_fragment>
+                    // Subtle warm hillside Tuscan village/villa lights twinkling on lower night foothills
+                    if (uNightMix > 0.15) {
+                        float villaAlt = smoothstep(4.0, 11.0, vMtnWorldPos.y) * (1.0 - smoothstep(22.0, 38.0, vMtnWorldPos.y));
+                        float villaSlope = smoothstep(0.35, 0.82, clamp(vMtnWorldNormal.y, 0.0, 1.0));
+                        vec2 vGrid = vMtnWorldPos.xz * 0.12;
+                        vec2 vCell = floor(vGrid);
+                        vec2 vFrac = fract(vGrid) - 0.5;
+                        float vSeed = hashMtn(vCell);
+                        float cluster = smoothstep(0.48, 0.76, noiseMtn(vMtnWorldPos.xz * 0.008));
+                        if (vSeed > 0.90 && cluster > 0.25) {
+                            vec2 off = vec2(fract(vSeed * 19.3) - 0.5, fract(vSeed * 37.7) - 0.5) * 0.55;
+                            float dDot = length(vFrac - off);
+                            float bokeh = smoothstep(0.18, 0.02, dDot);
+                            float twinkle = 0.82 + 0.18 * sin(uTime * 1.4 + vSeed * 40.0);
+                            vec3 warmLamp = mix(vec3(1.0, 0.72, 0.36), vec3(0.95, 0.92, 0.82), fract(vSeed * 7.1));
+                            totalEmissiveRadiance += warmLamp * bokeh * villaAlt * villaSlope * cluster * twinkle * uNightMix * 0.92;
+                        }
+                    }`
                 )
                 .replace(
                     '#include <roughnessmap_fragment>',
                     /* glsl */`#include <roughnessmap_fragment>
-                    float wetMtnR = clamp(uWetness, 0.0, 1.0);
+                    float wetMtnR = smoothstep(0.40, 1.0, clamp(uWetness, 0.0, 1.0));
                     if (wetMtnR > 0.02) {
-                        roughnessFactor = mix(roughnessFactor, 0.48, wetMtnR * 0.72);
+                        roughnessFactor = mix(roughnessFactor, 0.54, wetMtnR * 0.65);
                     }`
                 )
                 .replace(
                     '#include <normal_fragment_maps>',
                     /* glsl */`#include <normal_fragment_maps>
-                    float steepN = smoothstep(0.18, 0.72, 1.0 - clamp(abs(vMtnWorldNormal.y), 0.0, 1.0));
+                    vec3 mtnNf = normalize(vMtnWorldNormal);
+                    float steepN = smoothstep(0.16, 0.68, 1.0 - clamp(abs(mtnNf.y), 0.0, 1.0));
                     if (steepN > 0.04) {
-                        // Cheap 2-tap world-space strata height perturbation converted to view space
-                        float h0 = evalMountainRelief(vMtnWorldPos, steepN);
-                        float hx = evalMountainRelief(vMtnWorldPos + vec3(0.45, 0.0, 0.45), steepN);
-                        float hy = evalMountainRelief(vMtnWorldPos + vec3(0.0, 0.35, 0.0), steepN);
-                        vec3 worldGrad = vec3(h0 - hx, h0 - hy, h0 - hx) * (steepN * 0.24);
+                        float h0 = evalMountainRelief(vMtnWorldPos, mtnNf, steepN);
+                        float hx = evalMountainRelief(vMtnWorldPos + vec3(1.2, 0.0, 1.2), mtnNf, steepN);
+                        float hy = evalMountainRelief(vMtnWorldPos + vec3(0.0, 0.8, 0.0), mtnNf, steepN);
+                        vec3 worldGrad = vec3(h0 - hx, h0 - hy, h0 - hx) * (steepN * 0.34);
                         vec3 viewMtnBump = (viewMatrix * vec4(worldGrad, 0.0)).xyz;
                         normal = normalize(normal + viewMtnBump);
                     }`
@@ -2319,7 +2497,7 @@ export function createShaderSystem(simBus = SimBus) {
     }
 
     // ------------------------------------------------------------------------
-    // I. DYNAMIC SKYBOX CIRRUS & CUMULUS CLOUD VEIL (apex_sky_clouds_v1)
+    // I. SKYBOX CIRRUS, CUMULUS, STARS & CRESCENT MOON (apex_sky_clouds_v2)
     // ------------------------------------------------------------------------
     function enhanceSkyboxMaterial(mat) {
         if (!mat || !mat.isMaterial) return mat;
@@ -2335,11 +2513,12 @@ export function createShaderSystem(simBus = SimBus) {
         mat.userData.uWindStrength = sharedUniforms.uWindStrength;
         mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
         mat.userData.uNightMix = sharedUniforms.uNightMix;
-        mat.userData.shaderKey = 'apex_sky_clouds_v1';
+        mat.userData.uSunDir = sharedUniforms.uSunDir;
+        mat.userData.shaderKey = 'apex_sky_clouds_v2';
 
         mat.customProgramCacheKey = () => {
             const baseKey = prevCacheKey ? prevCacheKey.call(mat) : '';
-            return baseKey ? `${baseKey}|apex_sky_clouds_v1` : 'apex_sky_clouds_v1';
+            return baseKey ? `${baseKey}|apex_sky_clouds_v2` : 'apex_sky_clouds_v2';
         };
 
         mat.onBeforeCompile = (shader, renderer) => {
@@ -2352,6 +2531,7 @@ export function createShaderSystem(simBus = SimBus) {
             shader.uniforms.uWindStrength = sharedUniforms.uWindStrength;
             shader.uniforms.uSunsetMix = sharedUniforms.uSunsetMix;
             shader.uniforms.uNightMix = sharedUniforms.uNightMix;
+            shader.uniforms.uSunDir = sharedUniforms.uSunDir;
 
             if (shader.vertexShader.includes('#include <common>') && shader.vertexShader.includes('#include <project_vertex>')) {
                 shader.vertexShader = shader.vertexShader
@@ -2381,12 +2561,19 @@ export function createShaderSystem(simBus = SimBus) {
                         uniform float uWindStrength;
                         uniform float uSunsetMix;
                         uniform float uNightMix;
+                        uniform vec3 uSunDir;
                         varying vec3 vSkyWorldPos;
 
                         float hashSky(vec2 p) {
                             vec3 p3 = fract(vec3(p.xyx) * 0.1031);
                             p3 += dot(p3, p3.yzx + 33.33);
                             return fract((p3.x + p3.y) * p3.z);
+                        }
+
+                        float hashSky3(vec3 p) {
+                            p = fract(p * 0.1031);
+                            p += dot(p, p.zyx + 31.32);
+                            return fract((p.x + p.y) * p.z);
                         }
 
                         float noiseSky(vec2 p) {
@@ -2404,10 +2591,10 @@ export function createShaderSystem(simBus = SimBus) {
                             float v = 0.0;
                             float a = 0.5;
                             mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-                            for (int i = 0; i < 2; i++) {
+                            for (int i = 0; i < 3; i++) {
                                 v += a * noiseSky(p);
                                 p = rot * p * 2.04 + vec2(13.7, 29.1);
-                                a *= 0.5;
+                                a *= 0.48;
                             }
                             return v;
                         }`
@@ -2416,35 +2603,80 @@ export function createShaderSystem(simBus = SimBus) {
                         '#include <color_fragment>',
                         /* glsl */`#include <color_fragment>
                         vec3 skyDir = normalize(vSkyWorldPos);
+                        vec3 sDir = normalize(uSunDir);
                         float skyY = skyDir.y;
-                        float horizonFade = smoothstep(-0.02, 0.14, skyY);
+                        float horizonFade = smoothstep(-0.02, 0.13, skyY);
+                        float sunsetSky = clamp(uSunsetMix, 0.0, 1.0);
+                        float nightSky = clamp(uNightMix, 0.0, 1.0);
+                        float rainSky = smoothstep(0.40, 1.0, clamp(uWetness, 0.0, 1.0));
+
+                        // Crisp astronomical twilight glow at night (deep sapphire-indigo horizon, never pure black)
+                        if (nightSky > 0.01) {
+                            float twilightBand = exp(-max(0.0, skyY + 0.01) * 6.5);
+                            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.055, 0.095, 0.195), nightSky * twilightBand * 0.72);
+                            // Twinkling 3D pole-free starfield above horizon
+                            if (skyY > 0.03) {
+                                float starVis = smoothstep(0.03, 0.24, skyY) * nightSky * (1.0 - rainSky * 0.90);
+                                vec3 sp = skyDir * 145.0;
+                                vec3 sc = floor(sp);
+                                vec3 sf = fract(sp) - 0.5;
+                                float rnd = hashSky3(sc);
+                                if (rnd > 0.945) {
+                                    vec3 off = vec3(hashSky3(sc + 1.1), hashSky3(sc + 2.3), hashSky3(sc + 3.7)) - 0.5;
+                                    float sd = length(sf - off * 0.6);
+                                    float mag = smoothstep(0.18, 0.025, sd) * pow((rnd - 0.945) / 0.055, 1.15);
+                                    float twinkle = 0.72 + 0.28 * sin(uTime * (2.0 + rnd * 3.8) + rnd * 91.0);
+                                    vec3 starTint = mix(vec3(0.76, 0.86, 1.0), vec3(1.0, 0.90, 0.78), fract(rnd * 27.3));
+                                    diffuseColor.rgb += starTint * mag * twinkle * starVis * 1.15;
+                                }
+                                // Soft glowing crescent moon disc opposite/elevated from sunDir
+                                vec3 moonDir = normalize(vec3(-sDir.x * 0.75 + 0.25, 0.42, -sDir.z * 0.75 - 0.20));
+                                float moonCos = dot(skyDir, moonDir);
+                                float moonDisc = smoothstep(0.9985, 0.9990, moonCos);
+                                float shadowCut = smoothstep(0.9985, 0.9991, dot(skyDir, normalize(moonDir + vec3(0.022, 0.008, -0.014))));
+                                float crescent = clamp(moonDisc - shadowCut * 0.92, 0.0, 1.0);
+                                float moonHalo = pow(max(0.0, moonCos), 96.0) * 0.28 + pow(max(0.0, moonCos), 12.0) * 0.06;
+                                diffuseColor.rgb += vec3(0.78, 0.88, 1.04) * (crescent * 1.25 + moonHalo) * starVis;
+                            }
+                        }
+
+                        // Subtle sun Mie atmospheric halo directly around sun direction
+                        float sunCos = max(0.0, dot(skyDir, sDir));
+                        float mieGlow = pow(sunCos, 10.0) * 0.20 + pow(sunCos, 72.0) * 0.42;
+                        vec3 sunHaloTint = mix(vec3(1.0, 0.95, 0.84), vec3(1.38, 0.56, 0.20), sunsetSky);
+                        diffuseColor.rgb += sunHaloTint * mieGlow * (1.0 - nightSky) * (1.0 - rainSky * 0.85) * smoothstep(-0.08, 0.06, skyY);
+
                         if (horizonFade > 0.005) {
-                            float domeProj = sqrt(max(0.035, skyY + 0.10));
+                            float domeProj = sqrt(max(0.04, skyY + 0.11));
                             vec2 uv = skyDir.xz / domeProj;
-                            float windDrift = 0.011 + uWindStrength * 0.009;
-                            vec2 cumUv = uv * 1.15 + vec2(uTime * windDrift, uTime * 0.005);
+                            float windDrift = 0.010 + uWindStrength * 0.008;
+                            vec2 cumUv = uv * 1.12 + vec2(uTime * windDrift, uTime * 0.004);
                             vec2 cirUv = mat2(0.86, -0.50, 0.50, 0.86) * (uv * vec2(1.85, 3.40)) + vec2(uTime * (windDrift * 1.45), -uTime * 0.004);
 
                             float cumNoise = fbmSky(cumUv);
                             float cirNoise = fbmSky(cirUv);
-                            float wetSky = clamp(uWetness, 0.0, 1.0);
-                            float sunsetSky = clamp(uSunsetMix, 0.0, 1.0);
-                            float nightFade = 1.0 - clamp(uNightMix, 0.0, 1.0) * 0.84;
+                            float nightFade = 1.0 - nightSky * 0.72;
 
-                            float cumDensity = smoothstep(0.46 - wetSky * 0.20, 0.82, cumNoise);
-                            float cirDensity = smoothstep(0.56, 0.88, cirNoise) * 0.48 * (1.0 - wetSky * 0.55);
+                            float cumDensity = smoothstep(0.45 - rainSky * 0.24, 0.80, cumNoise);
+                            float cirDensity = smoothstep(0.55, 0.86, cirNoise) * 0.46 * (1.0 - rainSky * 0.65);
                             float cloudMask = clamp(cumDensity + cirDensity * (1.0 - cumDensity * 0.6), 0.0, 1.0);
 
-                            // Weather-responsive 2-tier cloud contrast palette (curved dome projection prevents horizon stretch)
-                            vec3 dayCloud = mix(vec3(0.56, 0.65, 0.78), vec3(1.02, 1.0, 0.97), smoothstep(0.28, 0.84, cumNoise));
-                            vec3 sunsetCloud = mix(vec3(0.46, 0.22, 0.36), vec3(1.04, 0.66, 0.38), smoothstep(0.24, 0.82, cumNoise));
-                            vec3 stormCloud = mix(vec3(0.16, 0.20, 0.26), vec3(0.42, 0.46, 0.54), smoothstep(0.22, 0.82, cumNoise));
+                            // Sun-aligned silver lining rim scattering along cloud edges
+                            float silverLining = pow(sunCos, 5.0) * (1.0 - smoothstep(0.50, 0.90, cumNoise)) * cumDensity;
+
+                            vec3 dayCloud = mix(vec3(0.58, 0.66, 0.78), vec3(1.04, 1.01, 0.98), smoothstep(0.26, 0.84, cumNoise));
+                            vec3 sunsetCloud = mix(vec3(0.32, 0.18, 0.34), vec3(1.18, 0.62, 0.32), smoothstep(0.22, 0.80, cumNoise));
+                            sunsetCloud += vec3(1.45, 0.78, 0.32) * silverLining * 0.88;
+                            dayCloud += vec3(1.10, 1.05, 0.95) * silverLining * 0.42;
+
+                            vec3 stormCloud = mix(vec3(0.14, 0.18, 0.24), vec3(0.36, 0.41, 0.50), smoothstep(0.22, 0.82, cumNoise));
+                            vec3 nightCloud = mix(vec3(0.05, 0.08, 0.15), vec3(0.14, 0.20, 0.32), smoothstep(0.32, 0.84, cumNoise));
 
                             vec3 cloudColor = mix(dayCloud, sunsetCloud, sunsetSky);
-                            cloudColor = mix(cloudColor, stormCloud, wetSky * 0.88);
-                            cloudColor = mix(cloudColor, vec3(0.14, 0.17, 0.24), clamp(uNightMix, 0.0, 1.0));
+                            cloudColor = mix(cloudColor, stormCloud, rainSky * 0.90);
+                            cloudColor = mix(cloudColor, nightCloud, nightSky);
 
-                            float veilAlpha = cloudMask * horizonFade * mix(0.74, 0.90, wetSky) * nightFade;
+                            float veilAlpha = cloudMask * horizonFade * mix(0.72, 0.92, rainSky) * nightFade;
                             diffuseColor.rgb = mix(diffuseColor.rgb, cloudColor, veilAlpha);
                         }`
                     );
@@ -2452,6 +2684,250 @@ export function createShaderSystem(simBus = SimBus) {
         };
 
         mat.needsUpdate = true;
+        registeredMaterials.add(mat);
+        return mat;
+    }
+
+    // ------------------------------------------------------------------------
+    // J. GPU-INSTANCED 3D GRASS BLADE TUFTS (apex_grass_blades_v1)
+    // ------------------------------------------------------------------------
+    function createGrassBladeMaterial({
+        baseColorHex = 0x263f1c,
+        tipColorHex = 0x5c7d2f
+    } = {}) {
+        const mat = new THREE.MeshStandardMaterial({
+            name: 'ApexGrassBlades',
+            color: 0xffffff,
+            vertexColors: true,
+            roughness: 0.74,
+            metalness: 0.0,
+            side: THREE.DoubleSide,
+            envMapIntensity: 0.62
+        });
+
+        const uBaseCol = { value: new THREE.Color(baseColorHex) };
+        const uTipCol = { value: new THREE.Color(tipColorHex) };
+
+        mat.userData.shaderKey = 'apex_grass_blades_v1';
+        mat.customProgramCacheKey = () => 'apex_grass_blades_v1';
+
+        mat.onBeforeCompile = (shader) => {
+            shader.uniforms.uTime = sharedUniforms.uTime;
+            shader.uniforms.uWindStrength = sharedUniforms.uWindStrength;
+            shader.uniforms.uWetness = sharedUniforms.uWetness;
+            shader.uniforms.uSunsetMix = sharedUniforms.uSunsetMix;
+            shader.uniforms.uNightMix = sharedUniforms.uNightMix;
+            shader.uniforms.uSunDir = sharedUniforms.uSunDir;
+            shader.uniforms.uBaseCol = uBaseCol;
+            shader.uniforms.uTipCol = uTipCol;
+
+            shader.vertexShader = shader.vertexShader
+                .replace(
+                    '#include <common>',
+                    /* glsl */`#include <common>
+                    uniform float uTime;
+                    uniform float uWindStrength;
+                    varying float vBladeH;
+                    varying vec3 vGrassWorldPos;`
+                )
+                .replace(
+                    '#include <begin_vertex>',
+                    /* glsl */`#include <begin_vertex>
+                    float hNorm = clamp(uv.y, 0.0, 1.0);
+                    vBladeH = hNorm;
+                    vec3 gInst = vec3(0.0);
+                    #ifdef USE_INSTANCING
+                        gInst = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+                    #endif
+                    // Two-octave traveling wind field pinned cleanly at root (hNorm = 0)
+                    float phaseA = gInst.x * 0.21 + gInst.z * 0.16;
+                    float gust = sin(uTime * 1.9 + phaseA) * 0.65 + sin(uTime * 4.3 + phaseA * 2.1 + position.x * 3.0) * 0.35;
+                    float bend = hNorm * hNorm * (0.14 + 0.12 * clamp(uWindStrength, 0.0, 2.2));
+                    transformed.x += gust * bend;
+                    transformed.z += gust * bend * 0.52;
+                    transformed.y -= abs(gust) * bend * 0.18;`
+                )
+                .replace(
+                    '#include <project_vertex>',
+                    /* glsl */`#include <project_vertex>
+                    vec4 gwp = vec4(transformed, 1.0);
+                    #ifdef USE_INSTANCING
+                        gwp = instanceMatrix * gwp;
+                    #endif
+                    vGrassWorldPos = (modelMatrix * gwp).xyz;`
+                );
+
+            shader.fragmentShader = shader.fragmentShader
+                .replace(
+                    '#include <common>',
+                    /* glsl */`#include <common>
+                    uniform float uWetness;
+                    uniform float uSunsetMix;
+                    uniform float uNightMix;
+                    uniform vec3 uSunDir;
+                    uniform vec3 uBaseCol;
+                    uniform vec3 uTipCol;
+                    varying float vBladeH;
+                    varying vec3 vGrassWorldPos;`
+                )
+                .replace(
+                    '#include <color_fragment>',
+                    /* glsl */`#include <color_fragment>
+                    float rainG = smoothstep(0.40, 1.0, clamp(uWetness, 0.0, 1.0));
+                    vec3 bladeGrad = mix(uBaseCol, uTipCol, smoothstep(0.0, 0.92, vBladeH));
+                    // Grounded AO at blade root + subtle autumn/dry golden tips in sunset
+                    bladeGrad *= mix(0.55, 1.15, vBladeH);
+                    bladeGrad = mix(bladeGrad, bladeGrad * vec3(1.16, 0.96, 0.72), clamp(uSunsetMix, 0.0, 1.0) * vBladeH * 0.65);
+                    bladeGrad *= mix(1.0, 0.68, rainG * 0.65);
+                    bladeGrad *= mix(1.0, 0.42, clamp(uNightMix, 0.0, 1.0));
+                    diffuseColor.rgb *= bladeGrad;`
+                )
+                .replace(
+                    '#include <lights_fragment_end>',
+                    /* glsl */`#include <lights_fragment_end>
+                    vec3 gvDir = normalize(vGrassWorldPos - cameraPosition);
+                    float gBack = pow(max(dot(gvDir, normalize(uSunDir)), 0.0), 2.5) * vBladeH;
+                    float gRain = smoothstep(0.40, 1.0, clamp(uWetness, 0.0, 1.0));
+                    vec3 gSssCol = mix(vec3(0.45, 0.65, 0.16), vec3(1.08, 0.56, 0.18), clamp(uSunsetMix, 0.0, 1.0));
+                    reflectedLight.directDiffuse += diffuseColor.rgb * gSssCol * gBack * (1.0 - gRain * 0.85) * (1.0 - clamp(uNightMix, 0.0, 1.0)) * 0.58;`
+                );
+        };
+
+        registeredMaterials.add(mat);
+        return mat;
+    }
+
+    // ------------------------------------------------------------------------
+    // K. GPU CLOTH FLAG TRAVELING WAVE SHADER (apex_cloth_wave_v1)
+    // ------------------------------------------------------------------------
+    function applyClothWaveShader(mat, opts = {}) {
+        if (!mat || !mat.isMaterial) return mat;
+        if (mat.userData && mat.userData._apexClothWave) return mat;
+
+        const waveAmp = typeof opts.waveAmp === 'number' ? opts.waveAmp : 0.16;
+        const waveFreq = typeof opts.waveFreq === 'number' ? opts.waveFreq : 8.5;
+        const speedMul = typeof opts.speedMul === 'number' ? opts.speedMul : 1.0;
+
+        const uWaveAmp = { value: waveAmp };
+        const uWaveFreq = { value: waveFreq };
+        const uSpeedMul = { value: speedMul };
+
+        const prevOnBeforeCompile = getCustomMaterialHook(mat, 'onBeforeCompile');
+        const prevCacheKey = getCustomMaterialHook(mat, 'customProgramCacheKey');
+
+        mat.userData = mat.userData || {};
+        mat.userData._apexClothWave = true;
+        mat.userData.shaderKey = 'apex_cloth_wave_v1';
+        mat.customProgramCacheKey = () => {
+            const baseKey = prevCacheKey ? prevCacheKey.call(mat) : '';
+            return baseKey ? `${baseKey}|apex_cloth_wave_v1` : 'apex_cloth_wave_v1';
+        };
+
+        mat.onBeforeCompile = (shader, renderer) => {
+            if (prevOnBeforeCompile) prevOnBeforeCompile.call(mat, shader, renderer);
+            shader.uniforms.uTime = sharedUniforms.uTime;
+            shader.uniforms.uWindStrength = sharedUniforms.uWindStrength;
+            shader.uniforms.uWaveAmp = uWaveAmp;
+            shader.uniforms.uWaveFreq = uWaveFreq;
+            shader.uniforms.uSpeedMul = uSpeedMul;
+
+            shader.vertexShader = shader.vertexShader
+                .replace(
+                    '#include <common>',
+                    /* glsl */`#include <common>
+                    uniform float uTime;
+                    uniform float uWindStrength;
+                    uniform float uWaveAmp;
+                    uniform float uWaveFreq;
+                    uniform float uSpeedMul;
+                    varying float vClothFold;`
+                )
+                .replace(
+                    '#include <begin_vertex>',
+                    /* glsl */`#include <begin_vertex>
+                    float clothPin = smoothstep(0.0, 0.16, uv.x);
+                    float cSeed = 0.0;
+                    #ifdef USE_INSTANCING
+                        cSeed = instanceMatrix[3][0] * 0.43 + instanceMatrix[3][2] * 0.29;
+                    #else
+                        cSeed = modelMatrix[3][0] * 0.43 + modelMatrix[3][2] * 0.29;
+                    #endif
+                    float windSpd = (3.8 + uWindStrength * 3.1) * uSpeedMul;
+                    float w1 = sin(uv.x * uWaveFreq - uTime * windSpd + cSeed + uv.y * 1.4);
+                    float w2 = sin(uv.x * (uWaveFreq * 1.9) - uTime * (windSpd * 1.45) + cSeed * 1.7 - uv.y * 2.2) * 0.35;
+                    float amp = uWaveAmp * (0.65 + 0.55 * clamp(uWindStrength, 0.2, 2.0)) * clothPin;
+                    transformed.z += (w1 + w2) * amp;
+                    transformed.y += cos(uv.x * uWaveFreq * 0.85 - uTime * windSpd + cSeed) * amp * 0.22;
+                    vClothFold = (w1 + w2) * clothPin;`
+                );
+
+            shader.fragmentShader = shader.fragmentShader
+                .replace(
+                    '#include <common>',
+                    /* glsl */`#include <common>
+                    varying float vClothFold;`
+                )
+                .replace(
+                    '#include <color_fragment>',
+                    /* glsl */`#include <color_fragment>
+                    // Subtle dynamic crest highlight & valley crease shading across billowing cloth folds
+                    diffuseColor.rgb *= (0.86 + 0.22 * clamp(vClothFold * 0.7 + 0.5, 0.0, 1.0));`
+                );
+        };
+
+        mat.needsUpdate = true;
+        registeredMaterials.add(mat);
+        return mat;
+    }
+
+    // ------------------------------------------------------------------------
+    // L. SCROLLING TRACKSIDE LED TICKER / TIMING BOARD SHADER
+    // ------------------------------------------------------------------------
+    function createLedTickerMaterial({
+        map = null,
+        scrollSpeed = 0.055,
+        emissiveStrength = 1.0,
+        tintHex = 0xffffff
+    } = {}) {
+        const uScrollSpeed = { value: scrollSpeed };
+        const uEmissiveStrength = { value: emissiveStrength };
+        const mat = new THREE.MeshBasicMaterial({
+            name: 'ApexLedTickerMat',
+            color: tintHex,
+            map,
+            toneMapped: true
+        });
+        mat.userData.shaderKey = 'apex_led_ticker_v1';
+        mat.customProgramCacheKey = () => 'apex_led_ticker_v1';
+        mat.onBeforeCompile = (shader) => {
+            shader.uniforms.uTime = sharedUniforms.uTime;
+            shader.uniforms.uNightMix = sharedUniforms.uNightMix;
+            shader.uniforms.uScrollSpeed = uScrollSpeed;
+            shader.uniforms.uEmissiveStrength = uEmissiveStrength;
+
+            shader.fragmentShader = shader.fragmentShader
+                .replace(
+                    '#include <common>',
+                    /* glsl */`#include <common>
+                    uniform float uTime;
+                    uniform float uNightMix;
+                    uniform float uScrollSpeed;
+                    uniform float uEmissiveStrength;`
+                )
+                .replace(
+                    '#include <map_fragment>',
+                    /* glsl */`#ifdef USE_MAP
+                        vec2 ledUv = vec2(fract(vMapUv.x + uTime * uScrollSpeed), vMapUv.y);
+                        vec4 sampledDiffuseColor = texture2D( map, ledUv );
+                        // Subtle pixel pitch grid scanlines (real outdoor LED stadium pitch)
+                        float px = smoothstep(0.08, 0.35, fract(vMapUv.x * 160.0));
+                        float py = smoothstep(0.08, 0.35, fract(vMapUv.y * 24.0));
+                        float ledGrid = 0.72 + 0.28 * (px * py);
+                        float ledBoost = mix(0.95, 1.38, uNightMix) * uEmissiveStrength;
+                        diffuseColor.rgb *= sampledDiffuseColor.rgb * ledGrid * ledBoost;
+                    #endif`
+                );
+        };
         registeredMaterials.add(mat);
         return mat;
     }
@@ -2471,10 +2947,15 @@ export function createShaderSystem(simBus = SimBus) {
         createBrakeRotorMaterial,
         createHeaderGlowMaterial,
         createMountainMaterial,
+        createGrassBladeMaterial,
+        createLedTickerMaterial,
         enhanceSkyboxMaterial,
         applyFoliageWind,
         applyCrowdShader,
+        applyClothWaveShader,
         updateWeatherShaderUniforms,
+        setPlanarReflection,
+        setSunDirection,
         createExhaustPlasmaGroup,
         getUniforms,
         getRegisteredMaterials: () => Array.from(registeredMaterials)

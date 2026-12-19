@@ -191,6 +191,8 @@ export async function init() {
         const speedFx = Boolean(p.speedFx);
         const cinemaGrade = Boolean(p.cinemaGrade);
         const realtimeReflections = Boolean(p.realtimeReflections);
+        const roadReflections = Boolean(p.roadReflections);
+        const grassDensity = typeof p.grassDensity === 'number' ? p.grassDensity : 0.5;
         const shSize = p.shadows ? Math.round(p.shadowSize ?? p.shadowMapSize ?? 1024) : 0;
         return {
             mode: modeKey,
@@ -204,6 +206,8 @@ export async function init() {
             speedFx,
             cinemaGrade,
             realtimeReflections,
+            roadReflections,
+            grassDensity,
             postMode: (!bloom && !smaa && !speedFx && !cinemaGrade) ? 'direct' : 'full',
             shadows: Boolean(p.shadows) && shSize >= 256,
             shadowSize: shSize,
@@ -640,6 +644,8 @@ export async function init() {
         const speedFx = Boolean(base.speedFx);
         const cinemaGrade = Boolean(base.cinemaGrade);
         const realtimeReflections = Boolean(base.realtimeReflections);
+        const roadReflections = Boolean(base.roadReflections);
+        const grassDensity = clamp(typeof base.grassDensity === 'number' ? base.grassDensity : 0.5, 0.0, 1.0);
         const postMode = (!bloom && !smaa && !speedFx && !cinemaGrade) ? 'direct' : 'full';
         const reqShadow = typeof base.shadowSize === 'number'
             ? base.shadowSize
@@ -664,6 +670,8 @@ export async function init() {
             speedFx,
             cinemaGrade,
             realtimeReflections,
+            roadReflections,
+            grassDensity,
             postMode,
             shadows,
             shadowSize,
@@ -1590,6 +1598,13 @@ export async function init() {
                     env.emitParticles('smoke', _smokePos, _particleVel, smokeInt);
                     _smokePos.set(wheels.rr.x, wheels.rr.y - VEHICLE_SPECS.wheelRadius + 0.08, wheels.rr.z);
                     env.emitParticles('smoke', _smokePos, _particleVel, smokeInt);
+                    if (typeof env.emitSkidmark === 'function') {
+                        const skidLen = clamp(Math.abs(physics.state.speedKmh) * 0.025 + 0.45, 0.55, 1.85);
+                        _smokePos.set(wheels.rl.x, wheels.rl.y - VEHICLE_SPECS.wheelRadius, wheels.rl.z);
+                        env.emitSkidmark(_smokePos, _particleVel, 0.28, skidLen);
+                        _smokePos.set(wheels.rr.x, wheels.rr.y - VEHICLE_SPECS.wheelRadius, wheels.rr.z);
+                        env.emitSkidmark(_smokePos, _particleVel, 0.28, skidLen);
+                    }
                 }
             }
 
@@ -1685,6 +1700,11 @@ export async function init() {
                 renderer.shadowMap.autoUpdate = prevAutoSh;
                 carEntity.carRoot.visible = prevVis;
             }
+        }
+
+        // 7D. Real-Time Half-Res Planar Road Reflection Pass (active in GOD / custom Planar Reflections)
+        if (activeSettings && activeSettings.roadReflections && env && typeof env.renderPlanarReflection === 'function') {
+            env.renderPlanarReflection(camera);
         }
 
         // 8. Post-Processing Render

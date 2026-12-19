@@ -2139,6 +2139,19 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             { val: true, label: 'REAL-TIME (GOD)' }
         ], (v) => emitPatch({ realtimeReflections: Boolean(v) }), 'HDRI');
 
+        const grassCtrl = makeSegRow('3D Trackside Grass', [
+            { val: 0, label: 'OFF' },
+            { val: 0.25, label: '25%' },
+            { val: 0.50, label: '50%' },
+            { val: 0.75, label: '75%' },
+            { val: 1.0, label: '100%' }
+        ], (v) => emitPatch({ grassDensity: v }), '50%');
+
+        const roadReflCtrl = makeSegRow('Wet Road Reflections', [
+            { val: false, label: 'SCREEN (FAST)' },
+            { val: true, label: 'PLANAR (GOD)' }
+        ], (v) => emitPatch({ roadReflections: Boolean(v) }), 'FAST');
+
         // WebGL GPU Selector Box
         const gpuBox = el('div', { className: 'apex-gpu-box' });
         const gpuHead = el('div', { className: 'apex-set-row-head' });
@@ -2177,7 +2190,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         gpuApplyRow.append(gpuNote, gpuApplyBtn);
         gpuBox.append(gpuHead, gpuGrp, gpuApplyRow);
 
-        hwCol.append(fpsCapCtrl.row, aiCtrl.row, cpuCtrl.row, cockpitCtrl.row, reflCtrl.row, gpuBox);
+        hwCol.append(fpsCapCtrl.row, aiCtrl.row, cpuCtrl.row, cockpitCtrl.row, reflCtrl.row, grassCtrl.row, roadReflCtrl.row, gpuBox);
         setGrid.append(gfxCol, hwCol);
 
         // Footer: Live Hardware & Draw-Call Telemetry + Actions
@@ -2226,6 +2239,8 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         els.cpuCtrl = cpuCtrl;
         els.cockpitCtrl = cockpitCtrl;
         els.reflCtrl = reflCtrl;
+        els.grassCtrl = grassCtrl;
+        els.roadReflCtrl = roadReflCtrl;
         els.gpuHighBtn = gpuHighBtn;
         els.gpuLowBtn = gpuLowBtn;
         els.gpuApplyBtn = gpuApplyBtn;
@@ -2365,6 +2380,17 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             if (els.reflCtrl) {
                 els.reflCtrl.valEl.textContent = liveRefl ? 'LIVE 360°' : 'HDRI';
                 els.reflCtrl.valEl.className = liveRefl ? 'apex-set-val gold' : 'apex-set-val';
+            }
+
+            const gDens = clamp(finiteOr(settings.grassDensity, 0.5), 0, 1);
+            syncSegActive(els.grassCtrl, gDens, gDens >= 0.99 ? 'active-gold' : 'active', 0.08);
+            if (els.grassCtrl) els.grassCtrl.valEl.textContent = gDens <= 0.01 ? 'OFF' : `${Math.round(gDens * 100)}%`;
+
+            const rRefl = Boolean(settings.roadReflections);
+            syncSegActive(els.roadReflCtrl, rRefl, rRefl ? 'active-gold' : 'active-sky', 0);
+            if (els.roadReflCtrl) {
+                els.roadReflCtrl.valEl.textContent = rRefl ? 'PLANAR' : 'FAST';
+                els.roadReflCtrl.valEl.className = rRefl ? 'apex-set-val gold' : 'apex-set-val';
             }
 
             if (settings.gpuPreference === 'low-power' || settings.gpuPreference === 'high-performance') {
