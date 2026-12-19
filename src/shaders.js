@@ -3070,9 +3070,9 @@ export function createShaderSystem(simBus = SimBus) {
                 uTime: sharedUniforms.uTime,
                 uFocusPos: { value: new THREE.Vector3() },
                 uBoxSize: { value: new THREE.Vector3(boxW, boxH, boxD) },
-                uWindOffset: { value: new THREE.Vector3(-0.24, -1.15, 0.06) },
+                uWindOffset: { value: new THREE.Vector3(-0.12, -0.88, 0.03) },
                 uRainIntensity: { value: 1.0 },
-                uOpacity: { value: 0.48 },
+                uOpacity: { value: 0.38 },
                 uRainColor: { value: new THREE.Color(0xcbd9eb) },
                 uLightningFlash: { value: 0.0 }
             },

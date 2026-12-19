@@ -5759,8 +5759,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     const SMOKE_COUNT = 160;
     const SPARK_COUNT = 160;
     const GRAVEL_COUNT = 140;
-    const RAIN_COUNT = 3600;
-    const SPLASH_COUNT = 140;
+    const RAIN_COUNT = 1800;
 
     function createParticlePoolState(count) {
         return {
@@ -5865,48 +5864,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     rainLines.visible = false;
     envGroup.add(rainLines);
 
-    // Expanding Asphalt Puddle Raindrop Splash Rings (re-snapped strictly to road/pit around focusPos!)
-    const splashGeo = new THREE.PlaneGeometry(0.46, 0.46);
-    splashGeo.rotateX(-Math.PI * 0.5);
-    const splashMat = (typeof hooks.createSplashRingMaterial === 'function')
-        ? hooks.createSplashRingMaterial()
-        : new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.35, depthWrite: false });
-    const splashInst = new THREE.InstancedMesh(splashGeo, splashMat, SPLASH_COUNT);
-    splashInst.name = 'puddleSplashRings';
-    splashInst.frustumCulled = false;
-    splashInst.visible = false;
-    envGroup.add(splashInst);
-
-    let lastSplashCenterX = 99999;
-    let lastSplashCenterZ = 99999;
-    const _splashSurf = {};
-    function scatterSplashRingsAround(cx, cz) {
-        lastSplashCenterX = cx;
-        lastSplashCenterZ = cz;
-        let placed = 0;
-        _dummyQuat.identity();
-        for (let attempt = 0; attempt < SPLASH_COUNT * 4 && placed < SPLASH_COUNT; attempt++) {
-            const seed = attempt * 17.31 + (cx * 0.37) + (cz * 0.53);
-            const rx = cx + (seededRand(seed) - 0.5) * 44.0;
-            const rz = cz + (seededRand(seed + 1.7) - 0.5) * 44.0;
-            const sf = queryTrackSurface(rx, rz, _splashSurf);
-            if (!sf.onTrack && !sf.onPit) continue;
-            const ry = getTerrainHeight(rx, rz) + 0.026;
-            const sc = 0.72 + seededRand(seed + 3.1) * 0.75;
-            _dummyPos.set(rx, ry, rz);
-            _dummyScale.set(sc, 1.0, sc);
-            _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-            splashInst.setMatrixAt(placed++, _dummyMat);
-        }
-        _dummyPos.set(0, -80, 0);
-        _dummyScale.set(0, 0, 0);
-        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-        for (let k = placed; k < SPLASH_COUNT; k++) {
-            splashInst.setMatrixAt(k, _dummyMat);
-        }
-        splashInst.instanceMatrix.needsUpdate = true;
-    }
-    scatterSplashRingsAround(0, 0);
+    // (Removed flat round puddleSplashRings — wet road realism uses crisp planar specular reflections + fine rain streaks.)
     let lightningTimer = 9.0;
     let lightningFlash = 0.0;
 
@@ -6074,7 +6032,6 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
         const isRaining = preset.rainIntensity > 0.0;
         rainLines.visible = isRaining;
-        splashInst.visible = isRaining && !ecoModeActive;
         if (!isRaining) lightningFlash = 0.0;
 
         // HDRI PMREM switching with cache
@@ -6211,7 +6168,6 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         sparkInst,
         gravelInst,
         rainLines,
-        splashInst,
         wavingFlagsInst,
         dynSkidInst,
         nightCameraFlashes
@@ -6325,7 +6281,6 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         if (typeof rainGeo.setDrawRange === 'function') {
             rainGeo.setDrawRange(0, activeRainCount * 2);
         }
-        splashInst.visible = (currentWeatherPreset.rainIntensity > 0.0) && !ecoModeActive && rainScale >= 0.35;
     }
 
     // Half-Res Planar Road Reflection Pass (oblique near-plane clip, zero per-frame heap allocation)
@@ -6425,7 +6380,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
         // Hide road & flat overlays to prevent self-reflection feedback
         _reflHiddenList.length = 0;
-        for (const obj of [trackMesh, pitMesh, trackLineMesh, pitLineMesh, pitBoxBarsInst, fiaApronMesh, dynSkidInst, rainLines, splashInst, nightCameraFlashes]) {
+        for (const obj of [trackMesh, pitMesh, trackLineMesh, pitLineMesh, pitBoxBarsInst, fiaApronMesh, dynSkidInst, rainLines, nightCameraFlashes]) {
             if (obj && obj.visible) {
                 obj.visible = false;
                 _reflHiddenList.push(obj);
@@ -6762,7 +6717,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             if (gravelAlive === 0) gravelInst.visible = false;
         }
 
-        // 7. GPU-Wrapped Slanted Storm Rain, Puddle Splash Rings & Rare Subtle Sheet Lightning
+        // 7. GPU-Wrapped Slanted Storm Rain & Rare Subtle Sheet Lightning
         if (currentWeatherPreset.rainIntensity > 0.0) {
             rainLines.visible = true;
             if (rainMat.uniforms) {
@@ -6786,16 +6741,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                     }
                 }
             }
-            if (splashInst.visible) {
-                const dxS = _focusVec.x - lastSplashCenterX;
-                const dzS = _focusVec.z - lastSplashCenterZ;
-                if (dxS * dxS + dzS * dzS > 144.0) {
-                    scatterSplashRingsAround(_focusVec.x, _focusVec.z);
-                }
-            }
         } else {
             rainLines.visible = false;
-            splashInst.visible = false;
             lightningFlash = 0.0;
         }
     }
