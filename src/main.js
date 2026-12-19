@@ -1380,6 +1380,8 @@ export async function init() {
     let lastPerfMs = performance.now();
     let lastRenderedMs = lastPerfMs;
     let smokeEmitTimer = 0.0;
+    let sprayEmitTimer = 0.0;
+    let aiSprayEmitTimer = 0.0;
     let gravelEmitTimer = 0.0;
     let footstepTimer = 0.25;
     let prevWalkerMoving = false;
@@ -1567,7 +1569,9 @@ export async function init() {
         // 4. Camera Update
         updateCamera(dt, totalTimeSec, playerMode);
 
-        // 5. Tire Smoke & Off-Track Gravel Particle Emitters
+        // 5. Tire Smoke, Rain Water-Spray Rooster Tails & Off-Track Gravel Emitters
+        const weatherPreset = WEATHER_PRESETS[busState.weather] || WEATHER_PRESETS.day;
+        const isWetSurface = weatherPreset.wetness > 0.44;
         const wheels = carEntity.getWheelWorldPositions();
         if (playerMode === 'driving') {
             const surfType = physics.state.surface.surfaceType;
@@ -1580,10 +1584,10 @@ export async function init() {
                 -cosY * physics.state.vx + sinY * physics.state.vy
             );
 
+            const onPaved = (surfType === 'asphalt' || surfType === 'pit' || surfType === 'kerb');
             const wantsSmoke = (Math.abs(physics.state.rearSlipAngle) > 0.14 ||
                 (physics.state.handbrake > 0.25 && physics.state.speedKmh > 12) ||
-                physics.state.slipRatio > 0.35) &&
-                (surfType === 'asphalt' || surfType === 'pit' || surfType === 'kerb');
+                physics.state.slipRatio > 0.35) && onPaved;
 
             if (wantsSmoke) {
                 smokeEmitTimer += dt;
@@ -1608,6 +1612,24 @@ export async function init() {
                 }
             }
 
+            // Rain tire water-spray rooster tails behind player rear wheels (delicate mist at low speed, full rooster tail > 100 km/h)
+            if (isWetSurface && onPaved && Math.abs(physics.state.speedKmh) > 32) {
+                sprayEmitTimer += dt;
+                if (sprayEmitTimer >= 0.072) {
+                    sprayEmitTimer = 0.0;
+                    const sprayInt = clamp((Math.abs(physics.state.speedKmh) - 26) / 145.0, 0.24, 1.25);
+                    _particleVel.set(
+                        _particleVel.x * -0.18,
+                        0.95 + sprayInt * 0.85,
+                        _particleVel.z * -0.18
+                    );
+                    _smokePos.set(wheels.rl.x, wheels.rl.y - VEHICLE_SPECS.wheelRadius + 0.15, wheels.rl.z);
+                    env.emitParticles('smoke', _smokePos, _particleVel, sprayInt * 0.56);
+                    _smokePos.set(wheels.rr.x, wheels.rr.y - VEHICLE_SPECS.wheelRadius + 0.15, wheels.rr.z);
+                    env.emitParticles('smoke', _smokePos, _particleVel, sprayInt * 0.56);
+                }
+            }
+
             if ((surfType === 'gravel' || surfType === 'grass') && physics.state.speedKmh > 10) {
                 gravelEmitTimer += dt;
                 if (gravelEmitTimer >= 0.045) {
@@ -1621,6 +1643,36 @@ export async function init() {
             }
         }
 
+        // Nearby AI rival tire water-spray rooster tails in storm rain
+        if (isWetSurface && aiRacers && Array.isArray(aiRacers.racers)) {
+            aiSprayEmitTimer += dt;
+            if (aiSprayEmitTimer >= 0.075) {
+                aiSprayEmitTimer = 0.0;
+                const camP = camera.position;
+                for (let ri = 0; ri < aiRacers.racers.length; ri++) {
+                    const r = aiRacers.racers[ri];
+                    if (!r || !r.root || !r.root.visible || Math.abs(r.speedKmh || 0) < 25) continue;
+                    const dx = r.root.position.x - camP.x;
+                    const dz = r.root.position.z - camP.z;
+                    if (dx * dx + dz * dz > 4900.0) continue; // > 70m away
+                    const rYaw = r.root.rotation.y;
+                    const fwdX = Math.sin(rYaw);
+                    const fwdZ = Math.cos(rYaw);
+                    const sideX = Math.cos(rYaw);
+                    const sideZ = -Math.sin(rYaw);
+                    const sInt = clamp((Math.abs(r.speedKmh) - 18) / 110.0, 0.35, 1.15);
+                    _particleVel.set(-fwdX * 2.8, 1.0 + sInt * 0.85, -fwdZ * 2.8);
+                    const baseRx = r.root.position.x - fwdX * 1.65;
+                    const baseRz = r.root.position.z - fwdZ * 1.65;
+                    const baseRy = r.root.position.y + 0.18;
+                    _smokePos.set(baseRx - sideX * 0.82, baseRy, baseRz - sideZ * 0.82);
+                    env.emitParticles('smoke', _smokePos, _particleVel, sInt * 0.72);
+                    _smokePos.set(baseRx + sideX * 0.82, baseRy, baseRz + sideZ * 0.82);
+                    env.emitParticles('smoke', _smokePos, _particleVel, sInt * 0.72);
+                }
+            }
+        }
+
         // 6. Environment, Shaders & Spatial Audio
         const focusPos = playerMode === 'walking' ? charSys.walkerGroup.position : carEntity.carRoot.position;
         _envContext.weather = busState.weather;
@@ -1629,7 +1681,6 @@ export async function init() {
         _envContext.isSliding = isSliding;
         env.update(dt, focusPos, _envContext);
 
-        const weatherPreset = WEATHER_PRESETS[busState.weather] || WEATHER_PRESETS.day;
         shaderSystem.updateWeatherShaderUniforms(weatherPreset.wetness, totalTimeSec, null, busState.weather);
 
         if (playerMode === 'driving') {

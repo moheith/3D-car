@@ -2004,32 +2004,44 @@ export function createShaderSystem(simBus = SimBus) {
                     .replace('#include <normal_fragment_begin>', patchedNormalBegin);
             }
 
+            if (shader.fragmentShader.includes('#include <roughnessmap_fragment>')) {
+                shader.fragmentShader = shader.fragmentShader
+                    .replace(
+                        '#include <roughnessmap_fragment>',
+                        /* glsl */`#include <roughnessmap_fragment>
+                        float rainLeafR = smoothstep(0.48, 0.98, clamp(uWetness, 0.0, 1.0));
+                        if (rainLeafR > 0.02) {
+                            roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.44), rainLeafR * 0.58);
+                        }`
+                    );
+            }
+
             if (shader.fragmentShader.includes('#include <lights_fragment_end>')) {
                 shader.fragmentShader = shader.fragmentShader
                     .replace(
                         '#include <lights_fragment_end>',
                         /* glsl */`#include <lights_fragment_end>
-                        // Subtle wrap-diffuse / sunlit olive-gold crown translucency vs deep emerald underside crevices
-                        float foliageUp = smoothstep(0.15, 0.95, clamp(vFoliageWorldNormal.y, -1.0, 1.0));
-                        float foliageRim = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(geometryViewDir))), 0.0, 1.0), 2.2)
-                                         * smoothstep(-0.25, 0.65, vFoliageWorldNormal.y);
-                        float sunBlend = clamp(foliageUp * 0.78 + foliageRim * 0.45, 0.0, 1.0);
+                        // Grounded matte foliage shading: rich deep emerald crevices vs natural olive sunlit crowns (zero chalky sheen!)
+                        float foliageUp = smoothstep(0.10, 0.95, clamp(vFoliageWorldNormal.y, -1.0, 1.0));
+                        float foliageRim = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(geometryViewDir))), 0.0, 1.0), 2.8)
+                                         * smoothstep(-0.15, 0.72, vFoliageWorldNormal.y);
+                        float sunBlend = clamp(foliageUp * 0.84 + foliageRim * 0.16, 0.0, 1.0);
 
                         float wetFoliage = clamp(uWetness, 0.0, 1.0);
                         float sunsetFoliage = clamp(uSunsetMix, 0.0, 1.0);
                         float nightFoliage = clamp(uNightMix, 0.0, 1.0);
                         float rainDim = smoothstep(0.42, 1.0, wetFoliage);
-                        float daySunScale = (1.0 - nightFoliage * 0.92) * (1.0 - rainDim * 0.52);
+                        float daySunScale = (1.0 - nightFoliage * 0.92) * (1.0 - rainDim * 0.55);
 
-                        vec3 sunlitOlive = mix(vec3(1.06, 1.09, 0.92), vec3(1.22, 0.96, 0.68), sunsetFoliage);
-                        vec3 creviceEmerald = mix(vec3(0.84, 0.90, 0.85), vec3(0.76, 0.72, 0.78), sunsetFoliage * 0.55);
+                        vec3 sunlitOlive = mix(vec3(0.95, 0.99, 0.82), vec3(1.16, 0.86, 0.56), sunsetFoliage);
+                        vec3 creviceEmerald = mix(vec3(0.54, 0.64, 0.56), vec3(0.50, 0.46, 0.54), sunsetFoliage * 0.55);
                         vec3 foliageGrade = mix(creviceEmerald, sunlitOlive, sunBlend);
                         foliageGrade *= mix(1.0, 0.72, rainDim * 0.65);
                         foliageGrade *= mix(1.0, 0.68, nightFoliage);
 
                         reflectedLight.directDiffuse *= foliageGrade;
                         reflectedLight.indirectDiffuse *= foliageGrade;
-                        reflectedLight.indirectDiffuse += diffuseColor.rgb * sunlitOlive * (0.04 + 0.075 * sunBlend) * daySunScale;
+                        reflectedLight.indirectDiffuse += diffuseColor.rgb * sunlitOlive * (0.012 + 0.028 * sunBlend) * daySunScale;
 
                         // Golden-hour & sunlit subsurface leaf translucency (backlit crown glow)
                         vec3 fViewDirW = normalize(vFoliageWorldPos - cameraPosition);
@@ -2274,13 +2286,17 @@ export function createShaderSystem(simBus = SimBus) {
     }
 
     // ------------------------------------------------------------------------
-    // H. TRIPLANAR GEOLOGICAL MOUNTAIN STRATA SHADER (apex_mountain_strata_v2)
+    // H. TRIPLANAR ERODED DOLOMITE MOUNTAIN SHADER (apex_mountain_strata_v3)
     // ------------------------------------------------------------------------
     function createMountainMaterial({
         colorHex = 0xffffff,
         roughness = 0.92,
         metalness = 0.02,
-        map = null
+        map = null,
+        rockMap = null,
+        rockNormalMap = null,
+        erosionMaskMap = null,
+        usePolarErosion = false
     } = {}) {
         const mat = new THREE.MeshStandardMaterial({
             name: 'ApexMountainStrata',
@@ -2290,34 +2306,53 @@ export function createShaderSystem(simBus = SimBus) {
             side: THREE.DoubleSide,
             roughness,
             metalness,
-            envMapIntensity: 0.20
+            envMapIntensity: 0.22
         });
+
+        const uRockMap = { value: rockMap || null };
+        const uHasRockMap = { value: rockMap ? 1.0 : 0.0 };
+        const uRockNorMap = { value: rockNormalMap || null };
+        const uHasRockNor = { value: rockNormalMap ? 1.0 : 0.0 };
+        const uErosionMap = { value: erosionMaskMap || null };
+        const uHasErosion = { value: (erosionMaskMap && usePolarErosion) ? 1.0 : 0.0 };
 
         mat.userData.uTime = sharedUniforms.uTime;
         mat.userData.uWetness = sharedUniforms.uWetness;
         mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
         mat.userData.uNightMix = sharedUniforms.uNightMix;
         mat.userData.uSunDir = sharedUniforms.uSunDir;
-        mat.userData.shaderKey = 'apex_mountain_strata_v2';
+        mat.userData.shaderKey = 'apex_mountain_strata_v3';
 
-        mat.customProgramCacheKey = () => (map ? 'apex_mountain_strata_tex_v2' : 'apex_mountain_strata_v2');
+        mat.customProgramCacheKey = () => (map ? 'apex_mountain_strata_tex_v3' : 'apex_mountain_strata_v3');
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
             shader.uniforms.uSunsetMix = sharedUniforms.uSunsetMix;
             shader.uniforms.uNightMix = sharedUniforms.uNightMix;
             shader.uniforms.uSunDir = sharedUniforms.uSunDir;
+            shader.uniforms.uRockMap = uRockMap;
+            shader.uniforms.uHasRockMap = uHasRockMap;
+            shader.uniforms.uRockNorMap = uRockNorMap;
+            shader.uniforms.uHasRockNor = uHasRockNor;
+            shader.uniforms.uErosionMap = uErosionMap;
+            shader.uniforms.uHasErosion = uHasErosion;
 
             shader.vertexShader = shader.vertexShader
                 .replace(
                     '#include <common>',
                     /* glsl */`#include <common>
                     varying vec3 vMtnWorldPos;
-                    varying vec3 vMtnWorldNormal;`
+                    varying vec3 vMtnWorldNormal;
+                    varying vec2 vMtnUv;`
                 )
                 .replace(
                     '#include <project_vertex>',
                     /* glsl */`#include <project_vertex>
+                    #ifdef USE_UV
+                        vMtnUv = uv;
+                    #else
+                        vMtnUv = vec2(0.0);
+                    #endif
                     vec4 mtnWp = vec4(transformed, 1.0);
                     #ifdef USE_INSTANCING
                         mtnWp = instanceMatrix * mtnWp;
@@ -2340,8 +2375,15 @@ export function createShaderSystem(simBus = SimBus) {
                     uniform float uSunsetMix;
                     uniform float uNightMix;
                     uniform vec3 uSunDir;
+                    uniform sampler2D uRockMap;
+                    uniform float uHasRockMap;
+                    uniform sampler2D uRockNorMap;
+                    uniform float uHasRockNor;
+                    uniform sampler2D uErosionMap;
+                    uniform float uHasErosion;
                     varying vec3 vMtnWorldPos;
                     varying vec3 vMtnWorldNormal;
+                    varying vec2 vMtnUv;
 
                     float hashMtn(vec2 p) {
                         vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -2353,11 +2395,11 @@ export function createShaderSystem(simBus = SimBus) {
                         vec2 i = floor(p);
                         vec2 f = fract(p);
                         f = f * f * (3.0 - 2.0 * f);
-                        float a = hashMtn(i);
-                        float b = hashMtn(i + vec2(1.0, 0.0));
-                        float c = hashMtn(i + vec2(0.0, 1.0));
-                        float d = hashMtn(i + vec2(1.0, 1.0));
-                        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+                        return mix(
+                            mix(hashMtn(i), hashMtn(i + vec2(1.0, 0.0)), f.x),
+                            mix(hashMtn(i + vec2(0.0, 1.0)), hashMtn(i + vec2(1.0, 1.0)), f.x),
+                            f.y
+                        );
                     }
 
                     float fbmMtn(vec2 p) {
@@ -2372,13 +2414,21 @@ export function createShaderSystem(simBus = SimBus) {
                         return v;
                     }
 
-                    // True triplanar rock relief so vertical cliff faces never stretch UVs
+                    vec3 sampleTriplanarTex(sampler2D tex, vec3 wp, vec3 wn, float sc) {
+                        vec3 b = pow(abs(wn), vec3(4.0));
+                        b /= max(b.x + b.y + b.z, 0.0001);
+                        vec3 cx = texture2D(tex, wp.zy * sc).rgb;
+                        vec3 cy = texture2D(tex, wp.xz * sc).rgb;
+                        vec3 cz = texture2D(tex, wp.xy * sc).rgb;
+                        return cx * b.x + cy * b.y + cz * b.z;
+                    }
+
                     float evalTriplanarRock(vec3 wp, vec3 wn) {
                         vec3 blend = pow(abs(wn), vec3(4.0));
                         blend /= max(blend.x + blend.y + blend.z, 0.0001);
-                        float rx = fbmMtn(wp.zy * vec2(0.018, 0.052));
+                        float rx = fbmMtn(wp.zy * vec2(0.018, 0.038));
                         float ry = fbmMtn(wp.xz * 0.016);
-                        float rz = fbmMtn(wp.xy * vec2(0.018, 0.052));
+                        float rz = fbmMtn(wp.xy * vec2(0.018, 0.038));
                         return rx * blend.x + ry * blend.y + rz * blend.z;
                     }
 
@@ -2386,10 +2436,9 @@ export function createShaderSystem(simBus = SimBus) {
                         float warp = fbmMtn(wp.xz * 0.0055) * 28.0;
                         float strataY = wp.y + warp + sin(wp.x * 0.011 + wp.z * 0.007) * 8.5;
                         float bandA = 1.0 - abs(fract(strataY * 0.042) * 2.0 - 1.0);
-                        float bandB = 1.0 - abs(fract(strataY * 0.13) * 2.0 - 1.0);
                         float triRock = evalTriplanarRock(wp * 1.45, wn);
                         float fracture = abs(noiseMtn(wp.xz * 0.036 + wp.y * 0.028) - 0.5) * 2.0;
-                        return bandA * 0.14 + bandB * 0.06 + triRock * 0.86 + (1.0 - fracture) * 0.30 * steep;
+                        return bandA * 0.12 + triRock * 0.88 + (1.0 - fracture) * 0.28 * steep;
                     }`
                 )
                 .replace(
@@ -2402,54 +2451,78 @@ export function createShaderSystem(simBus = SimBus) {
                     float macroNoise = fbmMtn(vMtnWorldPos.xz * 0.009);
                     float fineRock = evalTriplanarRock(vMtnWorldPos * 2.8, mtnN);
 
-                    // Sub-alpine pine treeline -> organic dark Dolomite granite/slate crags -> high-summit snow caps
-                    vec3 pineCol = mix(vec3(0.06, 0.11, 0.05), vec3(0.11, 0.16, 0.08), macroNoise);
-                    vec3 strataWarm = vec3(0.24, 0.22, 0.20);
-                    vec3 strataSlate = vec3(0.11, 0.13, 0.17);
-                    vec3 graniteCol = mix(strataSlate, strataWarm, smoothstep(0.32, 0.84, strataSample));
-                    graniteCol *= (0.64 + 0.62 * fineRock);
+                    // Hydraulic droplet-eroded couloir/scree mask (baked via bake_dolomite_erosion.py)
+                    float couloirFlow = 0.0;
+                    float talusScree = 0.0;
+                    if (uHasErosion > 0.5) {
+                        vec3 ero = texture2D(uErosionMap, vMtnUv).rgb;
+                        couloirFlow = ero.g;
+                        talusScree = ero.b;
+                    }
+
+                    // Sub-alpine pine treeline -> crisp Dolomite limestone slabs -> talus scree
+                    vec3 pineCol = mix(vec3(0.042, 0.088, 0.036), vec3(0.092, 0.145, 0.068), macroNoise);
+                    vec3 graniteCol;
+                    if (uHasRockMap > 0.5) {
+                        vec3 tRock = sampleTriplanarTex(uRockMap, vMtnWorldPos, mtnN, 0.015);
+                        vec3 tRockDetail = sampleTriplanarTex(uRockMap, vMtnWorldPos, mtnN, 0.044);
+                        vec3 mixedRock = mix(tRock, tRockDetail, 0.42);
+                        mixedRock = pow(max(mixedRock, vec3(0.01)), vec3(1.22)) * 0.88;
+                        graniteCol = mixedRock * (0.62 + 0.68 * fineRock);
+                    } else {
+                        vec3 strataWarm = vec3(0.24, 0.22, 0.20);
+                        vec3 strataSlate = vec3(0.11, 0.13, 0.17);
+                        graniteCol = mix(strataSlate, strataWarm, smoothstep(0.32, 0.84, strataSample)) * (0.64 + 0.62 * fineRock);
+                    }
+                    // Darken wet carved gully bottoms & add pale warm limestone scree aprons
+                    graniteCol *= (1.0 - couloirFlow * 0.36);
+                    graniteCol = mix(graniteCol, vec3(0.28, 0.27, 0.25) * (0.82 + 0.32 * fineRock), talusScree * 0.42 * (1.0 - mtnSteep * 0.4));
 
                     float distToCenter = length(vMtnWorldPos.xz);
                     float isOuterRange = smoothstep(390.0, 580.0, distToCenter);
-                    float rockMix = clamp(mtnSteep * 1.25 + smoothstep(34.0, 74.0, vMtnWorldPos.y) * 0.80, 0.0, 1.0);
+                    float rockMix = clamp(mtnSteep * 1.32 + smoothstep(36.0, 78.0, vMtnWorldPos.y) * 0.82, 0.0, 1.0);
                     vec3 geoCol = mix(pineCol, graniteCol, rockMix);
 
-                    // Crisp high-altitude snow caps & couloir ledges ONLY on lofty Dolomite summits (>196m!)
-                    float snowLine = 196.0 + macroNoise * 28.0 - (1.0 - mtnSteep) * 20.0;
-                    float snowMask = smoothstep(snowLine, snowLine + 24.0, vMtnWorldPos.y)
-                                   * smoothstep(0.46, 0.78, mtnUp + 0.16 * (1.0 - fineRock))
+                    // Crisp snow caps on high Dolomite peaks + sharp packed white snow tongues inside hydraulic couloirs!
+                    float snowLine = 196.0 + macroNoise * 24.0 - (1.0 - mtnSteep) * 16.0 - couloirFlow * 68.0;
+                    float snowMask = smoothstep(snowLine, snowLine + 14.0, vMtnWorldPos.y)
+                                   * smoothstep(0.46, 0.78, mtnUp + couloirFlow * 0.34 + 0.10 * (1.0 - fineRock))
                                    * isOuterRange;
-                    vec3 snowCol = mix(vec3(0.62, 0.68, 0.78), vec3(0.86, 0.89, 0.94), smoothstep(0.4, 0.9, mtnUp));
-                    geoCol = mix(geoCol, snowCol, snowMask * 0.85);
+                    vec3 snowCol = mix(vec3(0.60, 0.68, 0.80), vec3(0.86, 0.89, 0.94), smoothstep(0.42, 0.88, mtnUp));
+                    geoCol = mix(geoCol, snowCol, snowMask * 0.84);
 
-                    // Dramatic directional rock-face relief so peaks never wash flat white
+                    // Strong directional sun vs shadow face sculpting
                     float faceSun = dot(mtnN, normalize(uSunDir));
-                    geoCol *= (0.68 + 0.56 * smoothstep(-0.35, 0.65, faceSun));
+                    geoCol *= (0.56 + 0.72 * smoothstep(-0.32, 0.62, faceSun));
 
-                    // Dominant procedural triplanar rock/snow palette (avoids bleached vertex color haze)
-                    diffuseColor.rgb = mix(diffuseColor.rgb * 0.48 * (0.76 + 0.48 * strataSample), geoCol, 0.82 + 0.14 * isOuterRange);
+                    diffuseColor.rgb = mix(diffuseColor.rgb * 0.42 * (0.76 + 0.48 * strataSample), geoCol, 0.88 + 0.08 * isOuterRange);
+
+                    // Subtle alpine blue depth cue WITHOUT double-washing scene FogExp2!
+                    float aerialDist = smoothstep(480.0, 1220.0, length(vMtnWorldPos.xz - cameraPosition.xz));
+                    float sunsetAmt = clamp(uSunsetMix, 0.0, 1.0);
+                    float nightAmt = clamp(uNightMix, 0.0, 1.0);
+                    float rainMtn = smoothstep(0.40, 1.0, clamp(uWetness, 0.0, 1.0));
+                    vec3 aerialTint = mix(vec3(0.36, 0.48, 0.68), vec3(0.64, 0.42, 0.38), sunsetAmt);
+                    aerialTint = mix(aerialTint, vec3(0.20, 0.24, 0.30), rainMtn * 0.85);
+                    aerialTint = mix(aerialTint, vec3(0.05, 0.09, 0.18), nightAmt);
+                    diffuseColor.rgb = mix(diffuseColor.rgb, aerialTint, aerialDist * (0.09 + 0.14 * rainMtn) * (1.0 - nightAmt * 0.3));
 
                     // Sun-aligned Golden-Hour Alpenglow on high alpine rock & snow faces
-                    float sunsetAmt = clamp(uSunsetMix, 0.0, 1.0);
-                    float sunDot = faceSun;
                     if (sunsetAmt > 0.01) {
                         float altMask = smoothstep(34.0, 128.0, vMtnWorldPos.y);
-                        float sunSide = smoothstep(-0.14, 0.64, sunDot);
+                        float sunSide = smoothstep(-0.14, 0.64, faceSun);
                         vec3 alpenglowTint = mix(vec3(1.42, 0.76, 0.48), vec3(1.52, 0.92, 0.60), snowMask);
                         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * alpenglowTint, sunsetAmt * altMask * sunSide * 0.88);
                         vec3 alpineShadow = vec3(0.64, 0.62, 0.84);
                         diffuseColor.rgb *= mix(vec3(1.0), alpineShadow, sunsetAmt * (1.0 - sunSide) * 0.46);
                     }
 
-                    // Rain wetness darkening (skip blotching in dry Sunset)
-                    float rainMtn = smoothstep(0.40, 1.0, clamp(uWetness, 0.0, 1.0));
-                    diffuseColor.rgb *= mix(1.0, 0.62, rainMtn * 0.78);
-                    diffuseColor.rgb *= mix(1.0, 0.24, clamp(uNightMix, 0.0, 1.0));`
+                    diffuseColor.rgb *= mix(1.0, 0.60, rainMtn * 0.78);
+                    diffuseColor.rgb *= mix(1.0, 0.24, nightAmt);`
                 )
                 .replace(
                     '#include <emissivemap_fragment>',
                     /* glsl */`#include <emissivemap_fragment>
-                    // Subtle warm hillside Tuscan village/villa lights twinkling on lower night foothills
                     if (uNightMix > 0.15) {
                         float villaAlt = smoothstep(4.0, 11.0, vMtnWorldPos.y) * (1.0 - smoothstep(22.0, 38.0, vMtnWorldPos.y));
                         float villaSlope = smoothstep(0.35, 0.82, clamp(vMtnWorldNormal.y, 0.0, 1.0));
@@ -2473,15 +2546,19 @@ export function createShaderSystem(simBus = SimBus) {
                     /* glsl */`#include <roughnessmap_fragment>
                     float wetMtnR = smoothstep(0.40, 1.0, clamp(uWetness, 0.0, 1.0));
                     if (wetMtnR > 0.02) {
-                        roughnessFactor = mix(roughnessFactor, 0.54, wetMtnR * 0.65);
+                        roughnessFactor = mix(roughnessFactor, 0.50, wetMtnR * 0.65);
                     }`
                 )
                 .replace(
                     '#include <normal_fragment_maps>',
                     /* glsl */`#include <normal_fragment_maps>
                     vec3 mtnNf = normalize(vMtnWorldNormal);
-                    float steepN = smoothstep(0.16, 0.68, 1.0 - clamp(abs(mtnNf.y), 0.0, 1.0));
-                    if (steepN > 0.04) {
+                    float steepN = smoothstep(0.14, 0.68, 1.0 - clamp(abs(mtnNf.y), 0.0, 1.0));
+                    if (uHasRockNor > 0.5) {
+                        vec3 rnRaw = sampleTriplanarTex(uRockNorMap, vMtnWorldPos, mtnNf, 0.012) * 2.0 - 1.0;
+                        vec3 viewRn = (viewMatrix * vec4(rnRaw.x * 0.42, rnRaw.y * 0.32, rnRaw.x * 0.42, 0.0)).xyz;
+                        normal = normalize(normal + viewRn * (0.28 + 0.72 * steepN));
+                    } else if (steepN > 0.04) {
                         float h0 = evalMountainRelief(vMtnWorldPos, mtnNf, steepN);
                         float hx = evalMountainRelief(vMtnWorldPos + vec3(1.2, 0.0, 1.2), mtnNf, steepN);
                         float hy = evalMountainRelief(vMtnWorldPos + vec3(0.0, 0.8, 0.0), mtnNf, steepN);
@@ -2708,8 +2785,8 @@ export function createShaderSystem(simBus = SimBus) {
         const uBaseCol = { value: new THREE.Color(baseColorHex) };
         const uTipCol = { value: new THREE.Color(tipColorHex) };
 
-        mat.userData.shaderKey = 'apex_grass_blades_v1';
-        mat.customProgramCacheKey = () => 'apex_grass_blades_v1';
+        mat.userData.shaderKey = 'apex_grass_blades_v2';
+        mat.customProgramCacheKey = () => 'apex_grass_blades_v2';
 
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
@@ -2764,6 +2841,7 @@ export function createShaderSystem(simBus = SimBus) {
                     uniform float uWetness;
                     uniform float uSunsetMix;
                     uniform float uNightMix;
+                    uniform float uTime;
                     uniform vec3 uSunDir;
                     uniform vec3 uBaseCol;
                     uniform vec3 uTipCol;
@@ -2773,14 +2851,23 @@ export function createShaderSystem(simBus = SimBus) {
                 .replace(
                     '#include <color_fragment>',
                     /* glsl */`#include <color_fragment>
-                    float rainG = smoothstep(0.40, 1.0, clamp(uWetness, 0.0, 1.0));
+                    float rainG = smoothstep(0.42, 1.0, clamp(uWetness, 0.0, 1.0));
                     vec3 bladeGrad = mix(uBaseCol, uTipCol, smoothstep(0.0, 0.92, vBladeH));
-                    // Grounded AO at blade root + subtle autumn/dry golden tips in sunset
+                    // Macro sweeping wind-gust highlight ribbons across meadow (Forza / Tsushima feel!)
+                    float windWave = 0.5 + 0.5 * sin(vGrassWorldPos.x * 0.075 + vGrassWorldPos.z * 0.055 - uTime * 1.45);
+                    bladeGrad *= mix(0.86, 1.20, windWave * vBladeH);
+                    // Grounded AO at blade root + golden sunset tips
                     bladeGrad *= mix(0.55, 1.15, vBladeH);
-                    bladeGrad = mix(bladeGrad, bladeGrad * vec3(1.16, 0.96, 0.72), clamp(uSunsetMix, 0.0, 1.0) * vBladeH * 0.65);
-                    bladeGrad *= mix(1.0, 0.68, rainG * 0.65);
+                    bladeGrad = mix(bladeGrad, bladeGrad * vec3(1.16, 0.96, 0.70), clamp(uSunsetMix, 0.0, 1.0) * vBladeH * 0.65);
+                    bladeGrad *= mix(1.0, 0.66, rainG * 0.65);
                     bladeGrad *= mix(1.0, 0.42, clamp(uNightMix, 0.0, 1.0));
                     diffuseColor.rgb *= bladeGrad;`
+                )
+                .replace(
+                    '#include <roughnessmap_fragment>',
+                    /* glsl */`#include <roughnessmap_fragment>
+                    float rainGrR = smoothstep(0.42, 0.95, clamp(uWetness, 0.0, 1.0));
+                    if (rainGrR > 0.02) roughnessFactor = mix(roughnessFactor, 0.34, rainGrR * 0.72);`
                 )
                 .replace(
                     '#include <lights_fragment_end>',
@@ -2932,6 +3019,152 @@ export function createShaderSystem(simBus = SimBus) {
         return mat;
     }
 
+    // ------------------------------------------------------------------------
+    // M. 3D TUSCAN WILDFLOWER SHADER (solid 3D petals, wind-synced w/ grass)
+    // ------------------------------------------------------------------------
+    function createWildflowerMaterial(map = null) {
+        const useCutout = Boolean(map);
+        const mat = new THREE.MeshStandardMaterial({
+            name: 'ApexWildflowers',
+            color: 0xffffff,
+            map: map || null,
+            vertexColors: !useCutout,
+            alphaTest: useCutout ? 0.42 : 0.0,
+            side: THREE.DoubleSide,
+            roughness: 0.68,
+            metalness: 0.0
+        });
+        mat.userData.shaderKey = useCutout ? 'apex_wildflowers_tex_v2' : 'apex_wildflowers_3d_v2';
+        mat.customProgramCacheKey = () => mat.userData.shaderKey;
+        mat.onBeforeCompile = (shader) => {
+            shader.uniforms.uTime = sharedUniforms.uTime;
+            shader.uniforms.uWindStrength = sharedUniforms.uWindStrength;
+            shader.vertexShader = shader.vertexShader
+                .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uWindStrength;')
+                .replace(
+                    '#include <begin_vertex>',
+                    /* glsl */`#include <begin_vertex>
+                    float fPin = clamp(position.y / 0.42, 0.0, 1.0);
+                    vec3 fInst = vec3(0.0);
+                    #ifdef USE_INSTANCING
+                        fInst = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+                    #endif
+                    float fPhase = fInst.x * 0.21 + fInst.z * 0.16;
+                    float fGust = sin(uTime * 1.9 + fPhase) * 0.65 + sin(uTime * 4.3 + fPhase * 2.1) * 0.35;
+                    float fBend = fPin * fPin * (0.09 + 0.08 * clamp(uWindStrength, 0.0, 2.2));
+                    transformed.x += fGust * fBend;
+                    transformed.z += fGust * fBend * 0.52;`
+                );
+        };
+        registeredMaterials.add(mat);
+        return mat;
+    }
+
+    // ------------------------------------------------------------------------
+    // N. ZERO-CPU-LOOP GPU WRAPPED SLANTED STORM RAIN VOLUME
+    // ------------------------------------------------------------------------
+    function createGpuRainMaterial({ boxW = 46.0, boxH = 22.0, boxD = 46.0 } = {}) {
+        return new THREE.ShaderMaterial({
+            name: 'ApexGpuRainMat',
+            uniforms: {
+                uTime: sharedUniforms.uTime,
+                uFocusPos: { value: new THREE.Vector3() },
+                uBoxSize: { value: new THREE.Vector3(boxW, boxH, boxD) },
+                uWindOffset: { value: new THREE.Vector3(-0.24, -1.15, 0.06) },
+                uRainIntensity: { value: 1.0 },
+                uOpacity: { value: 0.48 },
+                uRainColor: { value: new THREE.Color(0xcbd9eb) },
+                uLightningFlash: { value: 0.0 }
+            },
+            vertexShader: /* glsl */`
+                uniform float uTime;
+                uniform vec3 uFocusPos;
+                uniform vec3 uBoxSize;
+                uniform vec3 uWindOffset;
+                uniform float uRainIntensity;
+                attribute float aEnd;
+                attribute float aSpeed;
+                attribute float aThickness;
+                varying float vAlpha;
+                void main() {
+                    vec3 halfB = uBoxSize * 0.5;
+                    vec3 falling = position + vec3(-uTime * 4.2 * (0.8 + 0.4 * aThickness), -uTime * aSpeed, uTime * 1.1);
+                    vec3 rel = mod(falling - uFocusPos + halfB, uBoxSize) - halfB;
+                    vec3 wp = uFocusPos + rel + uWindOffset * aEnd * (0.72 + 0.68 * aThickness) * max(0.4, uRainIntensity);
+                    float camDist = length(rel.xz);
+                    float distFade = 1.0 - smoothstep(halfB.x * 0.55, halfB.x * 0.98, camDist);
+                    float topFade = 1.0 - smoothstep(halfB.y * 0.6, halfB.y, rel.y);
+                    vAlpha = (0.35 + 0.65 * (1.0 - aEnd)) * distFade * topFade * (0.55 + 0.45 * aThickness);
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(wp, 1.0);
+                }
+            `,
+            fragmentShader: /* glsl */`
+                uniform float uOpacity;
+                uniform vec3 uRainColor;
+                uniform float uLightningFlash;
+                varying float vAlpha;
+                void main() {
+                    vec3 c = uRainColor + vec3(0.42, 0.50, 0.64) * uLightningFlash;
+                    gl_FragColor = vec4(c, clamp(vAlpha * uOpacity, 0.0, 0.92));
+                }
+            `,
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.NormalBlending
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // O. EXPANDING ASPHALT PUDDLE RAINDROP SPLASH RINGS
+    // ------------------------------------------------------------------------
+    function createSplashRingMaterial() {
+        return new THREE.ShaderMaterial({
+            name: 'ApexSplashRingMat',
+            uniforms: {
+                uTime: sharedUniforms.uTime,
+                uOpacity: { value: 0.22 }
+            },
+            vertexShader: /* glsl */`
+                uniform float uTime;
+                varying vec2 vUv;
+                varying float vLife;
+                void main() {
+                    vUv = uv;
+                    float seed = 0.0;
+                    #ifdef USE_INSTANCING
+                        seed = instanceMatrix[3][0] * 1.73 + instanceMatrix[3][2] * 2.91;
+                    #endif
+                    float life = fract(uTime * 1.55 + seed);
+                    vLife = life;
+                    vec3 p = position * (0.15 + life * 1.15);
+                    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+                    #ifdef USE_INSTANCING
+                        mv = modelViewMatrix * instanceMatrix * vec4(p, 1.0);
+                    #endif
+                    gl_Position = projectionMatrix * mv;
+                }
+            `,
+            fragmentShader: /* glsl */`
+                uniform float uOpacity;
+                varying vec2 vUv;
+                varying float vLife;
+                void main() {
+                    float d = length(vUv - 0.5) * 2.0;
+                    float ring = exp(-pow((d - 0.74) / 0.16, 2.0));
+                    float fade = (1.0 - vLife) * (1.0 - vLife) * smoothstep(0.0, 0.12, vLife);
+                    float a = ring * fade * uOpacity;
+                    if (a < 0.006) discard;
+                    gl_FragColor = vec4(0.80, 0.88, 0.96, a);
+                }
+            `,
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            polygonOffset: true,
+            polygonOffsetFactor: -3
+        });
+    }
+
     function getUniforms() {
         return sharedUniforms;
     }
@@ -2948,6 +3181,9 @@ export function createShaderSystem(simBus = SimBus) {
         createHeaderGlowMaterial,
         createMountainMaterial,
         createGrassBladeMaterial,
+        createWildflowerMaterial,
+        createGpuRainMaterial,
+        createSplashRingMaterial,
         createLedTickerMaterial,
         enhanceSkyboxMaterial,
         applyFoliageWind,
