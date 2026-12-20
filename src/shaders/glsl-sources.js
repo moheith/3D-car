@@ -125,16 +125,15 @@ export const SpeedAberrationVignetteShader = {
             float edgeMask = smoothstep(0.18, 0.85, dist);
             float caStrength = (0.0008 + 0.0052 * uSpeedNorm) * edgeMask * dist;
 
-            vec2 uvR = clamp(sampleUv + dir * caStrength, vec2(0.001), vec2(0.999));
             vec2 uvG = sampleUv;
-            vec2 uvB = clamp(sampleUv - dir * caStrength, vec2(0.001), vec2(0.999));
-
             vec4 centerSample = texture2D(tDiffuse, uvG);
-            vec3 color = vec3(
-                texture2D(tDiffuse, uvR).r,
-                centerSample.g,
-                texture2D(tDiffuse, uvB).b
-            );
+            vec3 color = centerSample.rgb;
+            if (caStrength > 0.00018) {
+                vec2 uvR = clamp(sampleUv + dir * caStrength, vec2(0.001), vec2(0.999));
+                vec2 uvB = clamp(sampleUv - dir * caStrength, vec2(0.001), vec2(0.999));
+                color.r = texture2D(tDiffuse, uvR).r;
+                color.b = texture2D(tDiffuse, uvB).b;
+            }
 
             // 5-tap edge-safe Contrast-Adaptive Micro-Sharpening (CAS-Lite, clamped before SMAA)
             if (uSharpness > 0.001) {

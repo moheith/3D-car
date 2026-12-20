@@ -330,7 +330,7 @@ export function createShaderSystem(simBus = SimBus) {
             composer.setPixelRatio(pr);
             composer.setSize(nw, nh);
             if (bloomPass && typeof bloomPass.setSize === 'function') {
-                bloomPass.setSize(Math.max(1, Math.round(nw * pr * 0.5)), Math.max(1, Math.round(nh * pr * 0.5)));
+                bloomPass.setSize(Math.max(1, Math.round(nw * 0.5)), Math.max(1, Math.round(nh * 0.5)));
             }
             if (smaaPass && typeof smaaPass.setSize === 'function') {
                 smaaPass.setSize(Math.max(1, Math.round(nw * pr)), Math.max(1, Math.round(nh * pr)));
