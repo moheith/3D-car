@@ -1521,11 +1521,11 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                 vec2 p = (vUv - vec2(0.5)) * 2.0;
                 float d2 = dot(p, p);
                 if (d2 >= 1.0) discard;
-                float falloff = pow(1.0 - d2, 2.2) / (0.28 + d2 * 1.45);
+                float falloff = pow(1.0 - d2, 2.6);
                 // Wet asphalt micro-sparkle streaks during rain/damp night
                 float micro = sin(vPoolWPos.x * 2.7 + vPoolWPos.z * 1.9) * cos(vPoolWPos.z * 3.1 - uTime * 0.5);
-                float wetSparkle = 1.0 + clamp(uWetness, 0.0, 1.0) * (0.18 + 0.14 * micro);
-                float a = clamp(uOpacity * falloff * wetSparkle, 0.0, 0.85);
+                float wetSparkle = 1.0 + clamp(uWetness, 0.0, 1.0) * (0.14 + 0.12 * micro);
+                float a = clamp(uOpacity * falloff * wetSparkle, 0.0, 0.65);
                 if (a < 0.002) discard;
                 gl_FragColor = vec4(uColor * a, a);
             }
@@ -1709,9 +1709,9 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         envGroup.add(plinthInstF, armInstF, mastInst, headInst, lensInstF, floodHaloInst, floodPoolInst, floodVolumetricInst);
     }
 
-    // Dynamic Gantry (5500K cool LED) & Pit Lane (3000K warm amber) strategic PointLights (constant count = 2!)
+    // Dynamic Gantry (5500K cool LED forward of grid so zero pinpoint dot on spawn car!) & Pit Lane (3000K warm amber)
     const trackAccentLights = [];
-    for (const [lx, ly, lz, lRange, lColor] of [[0, 8.8, 0, 92, 0xebf3ff], [15.5, 6.2, -48, 82, 0xffba66]]) {
+    for (const [lx, ly, lz, lRange, lColor] of [[0, 9.2, -14.0, 96, 0xebf3ff], [15.5, 6.2, -48, 82, 0xffba66]]) {
         const ptLight = new THREE.PointLight(lColor, 0, lRange, 1.55);
         ptLight.position.set(lx, ly, lz);
         envGroup.add(ptLight);
@@ -4249,7 +4249,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         }
         floodPoolMat.uniforms.uColor.value.setHex(ledColorHex);
         floodPoolMat.uniforms.uWetness.value = preset.wetness;
-        floodPoolMat.uniforms.uOpacity.value = lightsOn ? (key === 'night' ? 0.42 : (key === 'rain' ? 0.46 : 0.14)) : 0.0;
+        floodPoolMat.uniforms.uOpacity.value = lightsOn ? (key === 'night' ? 0.34 : (key === 'rain' ? 0.38 : 0.14)) : 0.0;
         if (floodPoolInst) {
             floodPoolInst.visible = lightsOn;
         }
@@ -4270,10 +4270,10 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
         // Constant 2-light setup: [0] = gantry 5500K LED, [1] = pit lane warm 3000K amber
         if (trackAccentLights[0]) {
-            trackAccentLights[0].intensity = lightsOn ? (key === 'night' ? 65.0 : (key === 'rain' ? 48.0 : 16.0)) : 0.0;
+            trackAccentLights[0].intensity = lightsOn ? (key === 'night' ? 42.0 : (key === 'rain' ? 30.0 : 12.0)) : 0.0;
         }
         if (trackAccentLights[1]) {
-            trackAccentLights[1].intensity = lightsOn ? (key === 'night' ? 48.0 : (key === 'rain' ? 34.0 : 18.0)) : 0.0;
+            trackAccentLights[1].intensity = lightsOn ? (key === 'night' ? 42.0 : (key === 'rain' ? 30.0 : 16.0)) : 0.0;
         }
         heliSpotConeMat.uniforms.uOpacity.value = (key === 'night' && !ecoModeActive) ? 0.18 : 0.0;
         heliSpotCone.visible = (key === 'night' && !ecoModeActive);

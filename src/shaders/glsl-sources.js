@@ -194,12 +194,12 @@ export const SpeedAberrationVignetteShader = {
             float hiMask = smoothstep(0.22, 1.10, lum);
             float shMask = 1.0 - smoothstep(0.04, 0.55, lum);
             if (uSunsetMix > 0.01) {
-                vec3 shCool = mix(vec3(0.88, 0.91, 1.08), vec3(0.82, 0.85, 1.04), uCinemaGrade);
-                vec3 hiGold = mix(vec3(1.10, 0.99, 0.86), vec3(1.18, 0.97, 0.78), uCinemaGrade);
+                vec3 shCool = mix(vec3(0.84, 0.85, 1.09), vec3(0.79, 0.81, 1.07), uCinemaGrade);
+                vec3 hiGold = mix(vec3(1.16, 0.96, 0.78), vec3(1.24, 0.94, 0.70), uCinemaGrade);
                 vec3 sunsetGrade = mix(shCool, hiGold, hiMask);
-                color *= mix(vec3(1.0), sunsetGrade, uSunsetMix * mix(0.85, 1.0, uCinemaGrade));
-                // Subtle golden sun-kiss warmth on bright specular streaks in Cinema Grade
-                color += vec3(0.16, 0.07, 0.015) * smoothstep(0.85, 1.85, lum) * uSunsetMix * uCinemaGrade;
+                color *= mix(vec3(1.0), sunsetGrade, uSunsetMix * mix(0.90, 1.0, uCinemaGrade));
+                // Rich molten-amber golden-hour kiss on low sun reflections & horizon clouds
+                color += vec3(0.18, 0.068, 0.010) * smoothstep(0.65, 1.75, lum) * uSunsetMix * (0.55 + 0.45 * uCinemaGrade);
             }
             if (uNightMix > 0.01) {
                 vec3 nightGrade = mix(vec3(0.86, 0.92, 1.09), vec3(1.06, 1.05, 1.04), hiMask);
