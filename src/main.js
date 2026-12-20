@@ -15,10 +15,21 @@ import {
     SECTOR_GATES,
     TRACK_LENGTH,
     queryTrackSurface,
-    getTerrainHeight,
     SIM_EVENTS,
     SimBus
 } from './contracts.js';
+import { clamp, expAlpha } from './core/math.js';
+import {
+    QUALITY_CYCLE,
+    TIER_ORDER,
+    readInitialSavedSettings,
+    classifyHardwareTier,
+    normalizeSettings,
+    buildSettingsFromPreset,
+    resolveInitialSettings,
+    persistSettings
+} from './app/settings.js';
+import { createCameraRig } from './app/camera.js';
 import { createShaderSystem } from './shaders.js';
 import { createEnvironment } from './environment.js';
 import { createPlayerCarEntity, CAR_PAINT_PRESETS } from './entities.js';
@@ -30,28 +41,12 @@ import { createAIRacers } from './ai-racers.js';
 import { createHudController } from './hud.js';
 
 const CAMERA_MODES = Object.freeze(['chase', 'cockpit', 'engine', 'hood', 'orbit']);
-const QUALITY_CYCLE = Object.freeze(['auto', 'god', 'ultra', 'high', 'medium', 'low', 'potato']);
-const TIER_ORDER = Object.freeze(['potato', 'low', 'medium', 'high', 'ultra', 'god']);
-const QUALITY_STORAGE_KEY = 'apex_sovereign_quality';
-const SETTINGS_STORAGE_KEY = 'apex_sovereign_settings_v2';
 const HALF_TRACK_LENGTH = TRACK_LENGTH * 0.5;
 const S2_ARC_DIST = SECTOR_GATES[1].arcDist;
 const S3_ARC_DIST = SECTOR_GATES[2].arcDist;
-
-function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-}
-
-function wrapAngle(a) {
-    let x = a;
-    while (x > Math.PI) x -= Math.PI * 2;
-    while (x < -Math.PI) x += Math.PI * 2;
-    return x;
-}
-
-function expAlpha(rate, dt) {
-    return 1.0 - Math.exp(-rate * dt);
-}
+const PHYSICAL_KEY_NAMES = Object.freeze([
+    'w', 's', 'a', 'd', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'space', 'shift', 'e', 'q', 'm'
+]);
 
 function nextFrame() {
     return new Promise((resolve) => {
@@ -91,35 +86,6 @@ export async function init() {
     // ------------------------------------------------------------------------
     // 1. SAVED SETTINGS & WEBGL GPU PREFERENCE, RENDERER, SCENE & CAMERA
     // ------------------------------------------------------------------------
-    function readInitialSavedSettings() {
-        let parsed = null;
-        let urlQuality = null;
-        let urlGpu = null;
-        try {
-            const params = new URLSearchParams(window.location.search);
-            const qParam = String(params.get('quality') || '').toLowerCase();
-            if (QUALITY_CYCLE.includes(qParam)) urlQuality = qParam;
-            const gParam = String(params.get('gpu') || '').toLowerCase();
-            if (gParam === 'low' || gParam === 'low-power' || gParam === 'igpu') urlGpu = 'low-power';
-            else if (gParam === 'high' || gParam === 'high-performance' || gParam === 'dgpu') urlGpu = 'high-performance';
-
-            const rawV2 = window.localStorage?.getItem(SETTINGS_STORAGE_KEY);
-            if (rawV2) {
-                const obj = JSON.parse(rawV2);
-                if (obj && typeof obj === 'object') parsed = obj;
-            } else {
-                const legacy = String(window.localStorage?.getItem(QUALITY_STORAGE_KEY) || '').toLowerCase();
-                if (QUALITY_CYCLE.includes(legacy)) parsed = { mode: legacy };
-            }
-        } catch {
-            // Ignore private-browsing or corrupt storage restrictions
-        }
-
-        const gpuPreference = urlGpu
-            || (parsed && (parsed.gpuPreference === 'low-power' || parsed.gpuPreference === 'high-performance') ? parsed.gpuPreference : 'high-performance');
-        return { parsed, urlQuality, gpuPreference };
-    }
-
     const savedBoot = readInitialSavedSettings();
     const activeGpuPreference = savedBoot.gpuPreference;
 
@@ -142,8 +108,7 @@ export async function init() {
     let activeGraphicsMode = 'auto';
     let activeGraphicsTier = 'high';
     let activeDprCap = 1.25;
-    let activeSettings = null;
-    const autoFailedTiers = new Set();
+    let activeSettings = resolveInitialSettings(webglAdapterLabel, savedBoot);
     let autoWinFrames = 0;
     let autoWinTime = 0.0;
     let lowFpsStreak = 0;
@@ -153,115 +118,18 @@ export async function init() {
     let smokeFps = 60.0;
     let rawFrameMs = 16.67;
 
-    function classifyHardwareTier(adapterLabel) {
-        const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
-        const cores = typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
-            ? navigator.hardwareConcurrency
-            : 8;
-        const ramGb = typeof navigator !== 'undefined' && typeof navigator.deviceMemory === 'number'
-            ? navigator.deviceMemory
-            : 8;
-        const raw = String(adapterLabel || '');
-
-        if (/swiftshader|llvmpipe|basic render|warp/i.test(raw) || cores <= 2 || ramGb <= 2) {
-            return 'potato';
-        }
-        if (
-            /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
-            /intel.*(uhd|hd graphics)/i.test(raw) ||
-            cores <= 4 ||
-            ramGb <= 4
-        ) {
-            return 'low';
-        }
-        if (/rtx\s*(30|40|50)\d\d|radeon\s*rx\s*(6[7-9]|7[7-9]|8|9)\d\d|apple m[3-9].*(pro|max|ultra)/i.test(raw)) {
-            return 'ultra';
-        }
-        if (/nvidia|geforce|\brtx\b|gtx\s*(16|20|10[6-8])|radeon\s*rx|apple m[1-9]/i.test(raw)) {
-            return 'high';
-        }
-        return 'medium';
-    }
-
-    function buildSettingsFromPreset(tierKey, modeKey = 'auto', gpuPref = activeGpuPreference) {
-        const resolvedTier = GRAPHICS_PRESETS[tierKey] ? tierKey : 'medium';
-        const p = GRAPHICS_PRESETS[resolvedTier];
-        const bloom = Boolean(p.bloom);
-        const smaa = Boolean(p.smaa);
-        const speedFx = Boolean(p.speedFx);
-        const cinemaGrade = Boolean(p.cinemaGrade);
-        const realtimeReflections = Boolean(p.realtimeReflections);
-        const roadReflections = Boolean(p.roadReflections);
-        const grassDensity = typeof p.grassDensity === 'number' ? p.grassDensity : 0.5;
-        const shSize = p.shadows ? Math.round(p.shadowSize ?? p.shadowMapSize ?? 1024) : 0;
-        return {
-            mode: modeKey,
-            tier: resolvedTier,
-            dpr: p.dpr ?? p.maxDpr ?? 1.0,
-            minDpr: p.minDpr ?? 0.5,
-            maxDpr: p.maxDpr ?? 2.0,
-            dynamicRes: modeKey === 'auto' ? true : Boolean(p.dynamicRes),
-            bloom,
-            smaa,
-            speedFx,
-            cinemaGrade,
-            realtimeReflections,
-            roadReflections,
-            grassDensity,
-            postMode: (!bloom && !smaa && !speedFx && !cinemaGrade) ? 'direct' : 'full',
-            shadows: Boolean(p.shadows) && shSize >= 256,
-            shadowSize: shSize,
-            shadowMapSize: shSize,
-            shadowRateHz: p.shadowRateHz ?? 30,
-            treeDensity: typeof p.treeDensity === 'number' ? p.treeDensity : 1.0,
-            treeOuterVisible: Boolean(p.treeOuterVisible),
-            crowdDensity: typeof p.crowdDensity === 'number' ? p.crowdDensity : 1.0,
-            crowdDrawDist: typeof p.crowdDrawDist === 'number' ? p.crowdDrawDist : 220,
-            aiCount: typeof p.aiCount === 'number' ? p.aiCount : 4,
-            rainScale: typeof p.rainScale === 'number' ? p.rainScale : 1.0,
-            cameraFar: p.cameraFar ?? 1600,
-            fpsCap: typeof p.fpsCap === 'number' ? p.fpsCap : 60,
-            cpuMode: p.cpuMode === 'eco' ? 'eco' : 'full',
-            cockpitHudHz: typeof p.cockpitHudHz === 'number' ? p.cockpitHudHz : 20,
-            gpuPreference: gpuPref
-        };
-    }
-
-    function resolveInitialSettings(adapterLabel) {
-        const autoTier = classifyHardwareTier(adapterLabel);
-        if (savedBoot.urlQuality) {
-            const t = savedBoot.urlQuality === 'auto' ? autoTier : savedBoot.urlQuality;
-            return buildSettingsFromPreset(t, savedBoot.urlQuality, activeGpuPreference);
-        }
-        const stored = savedBoot.parsed;
-        if (stored && stored.mode === 'custom') {
-            const base = buildSettingsFromPreset(stored.tier || autoTier, 'custom', activeGpuPreference);
-            return {
-                ...base,
-                ...stored,
-                mode: 'custom',
-                gpuPreference: activeGpuPreference
-            };
-        }
-        if (stored && QUALITY_CYCLE.includes(stored.mode)) {
-            const t = stored.mode === 'auto' ? autoTier : stored.mode;
-            return buildSettingsFromPreset(t, stored.mode, activeGpuPreference);
-        }
-        return buildSettingsFromPreset(autoTier, 'auto', activeGpuPreference);
-    }
-
-    activeSettings = resolveInitialSettings(webglAdapterLabel);
     activeGraphicsMode = activeSettings.mode;
     activeGraphicsTier = activeSettings.tier;
     activeDprCap = activeSettings.dpr;
 
+    let hud = null;
     canvas.addEventListener('webglcontextlost', (e) => {
         if (e && typeof e.preventDefault === 'function') e.preventDefault();
-        hud.showBanner('WEBGL GPU CONTEXT LOST — RECOVERING...', '#ef4444', 3.0);
+        hud?.showBanner('WEBGL GPU CONTEXT LOST — RECOVERING...', '#ef4444', 3.0);
     }, false);
     canvas.addEventListener('webglcontextrestored', () => {
         applySettings(buildSettingsFromPreset('low', activeGraphicsMode, activeGpuPreference), { announce: false, persist: false });
-        hud.showBanner('GPU CONTEXT RESTORED (LOW QUALITY FOR STABILITY)', '#f59e0b', 2.4);
+        hud?.showBanner('GPU CONTEXT RESTORED (LOW QUALITY FOR STABILITY)', '#f59e0b', 2.4);
     }, false);
 
     const scene = new THREE.Scene();
@@ -388,7 +256,7 @@ export async function init() {
     let aiRacers = null;
 
     // Action handlers declared before HUD mount so callbacks bind cleanly
-    const hud = createHudController(SimBus, {
+    hud = createHudController(SimBus, {
         onStartRace: () => startRace(),
         onFreeRoam: () => startFreeRoam(),
         onTogglePlayerMode: () => togglePlayerMode(),
@@ -636,72 +504,11 @@ export async function init() {
         };
     }
 
-    function persistSettings(settings) {
-        try {
-            window.localStorage?.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
-            if (QUALITY_CYCLE.includes(settings.mode)) {
-                window.localStorage?.setItem(QUALITY_STORAGE_KEY, settings.mode);
-            }
-        } catch {
-            // Ignore private-browsing storage restrictions
-        }
-    }
-
     function applySettings(nextSettings, opts = {}) {
         const announce = Boolean(opts.announce);
         const persist = opts.persist !== false;
         const base = nextSettings || activeSettings || buildSettingsFromPreset('medium', 'auto', activeGpuPreference);
-
-        const bloom = Boolean(base.bloom);
-        const smaa = Boolean(base.smaa);
-        const speedFx = Boolean(base.speedFx);
-        const cinemaGrade = Boolean(base.cinemaGrade);
-        const realtimeReflections = Boolean(base.realtimeReflections);
-        const roadReflections = Boolean(base.roadReflections);
-        const grassDensity = clamp(typeof base.grassDensity === 'number' ? base.grassDensity : 0.5, 0.0, 1.0);
-        const postMode = (!bloom && !smaa && !speedFx && !cinemaGrade) ? 'direct' : 'full';
-        const reqShadow = typeof base.shadowSize === 'number'
-            ? base.shadowSize
-            : (typeof base.shadowMapSize === 'number' ? base.shadowMapSize : (base.shadows ? 1024 : 0));
-        const shadows = Boolean(base.shadows) && reqShadow >= 256;
-        const shadowSize = shadows ? Math.round(reqShadow) : 0;
-        const shadowRateHz = clamp(Math.round(typeof base.shadowRateHz === 'number' ? base.shadowRateHz : 30), 10, 60);
-        const dpr = clamp(typeof base.dpr === 'number' ? base.dpr : (base.maxDpr || 1.0), 0.5, 2.0);
-        const mode = base.mode || 'auto';
-        const tier = GRAPHICS_PRESETS[base.tier] ? base.tier : activeGraphicsTier;
-
-        activeSettings = {
-            ...base,
-            mode,
-            tier,
-            dpr,
-            minDpr: typeof base.minDpr === 'number' ? base.minDpr : 0.5,
-            maxDpr: typeof base.maxDpr === 'number' ? base.maxDpr : 2.0,
-            dynamicRes: Boolean(base.dynamicRes),
-            bloom,
-            smaa,
-            speedFx,
-            cinemaGrade,
-            realtimeReflections,
-            roadReflections,
-            grassDensity,
-            postMode,
-            shadows,
-            shadowSize,
-            shadowMapSize: shadowSize,
-            shadowRateHz,
-            treeDensity: clamp(typeof base.treeDensity === 'number' ? base.treeDensity : 1.0, 0.0, 1.0),
-            treeOuterVisible: Boolean(base.treeOuterVisible) && (typeof base.treeDensity !== 'number' || base.treeDensity > 0.001),
-            crowdDensity: clamp(typeof base.crowdDensity === 'number' ? base.crowdDensity : 1.0, 0.0, 1.0),
-            crowdDrawDist: typeof base.crowdDrawDist === 'number' ? Math.max(0, base.crowdDrawDist) : 220,
-            aiCount: Math.round(clamp(typeof base.aiCount === 'number' ? base.aiCount : 4, 0, 4)),
-            rainScale: clamp(typeof base.rainScale === 'number' ? base.rainScale : 1.0, 0.15, 1.0),
-            cameraFar: clamp(Math.round(typeof base.cameraFar === 'number' ? base.cameraFar : 1600), 600, 2600),
-            fpsCap: Math.round(clamp(typeof base.fpsCap === 'number' ? base.fpsCap : 60, 0, 240)),
-            cpuMode: base.cpuMode === 'eco' ? 'eco' : 'full',
-            cockpitHudHz: Math.round(clamp(typeof base.cockpitHudHz === 'number' ? base.cockpitHudHz : 20, 0, 60)),
-            gpuPreference: activeGpuPreference
-        };
+        activeSettings = normalizeSettings(base, activeGraphicsTier, activeGpuPreference);
 
         activeGraphicsMode = activeSettings.mode;
         activeGraphicsTier = activeSettings.tier;
@@ -824,7 +631,6 @@ export async function init() {
     function setGraphicsQuality(modeOrTier) {
         const key = String(modeOrTier || '').toLowerCase();
         if (!QUALITY_CYCLE.includes(key)) return;
-        autoFailedTiers.clear();
         autoWinFrames = 0;
         autoWinTime = 0.0;
         lowFpsStreak = 0;
@@ -1054,7 +860,7 @@ export async function init() {
     }
 
     function clearAllKeys() {
-        for (const k of Object.keys(physicalKeys)) physicalKeys[k] = false;
+        for (let i = 0; i < PHYSICAL_KEY_NAMES.length; i++) physicalKeys[PHYSICAL_KEY_NAMES[i]] = false;
         isPointerDown = false;
     }
 
@@ -1119,224 +925,42 @@ export async function init() {
     window.addEventListener('blur', clearAllKeys);
 
     // ------------------------------------------------------------------------
-    // 6. CAMERA UPDATE RIG (ZERO-GC, SLOPE-AWARE, 5 DRIVING + WALKING MODES)
+    // 6. CAMERA UPDATE RIG (EXTRACTED TO src/app/camera.js)
     // ------------------------------------------------------------------------
-    const _desiredCamPos = new THREE.Vector3();
-    const _lookTarget = new THREE.Vector3();
-    const _eyeLocal = new THREE.Vector3();
-    const _lookLocal = new THREE.Vector3();
-    const _chassisWorldQuat = new THREE.Quaternion();
-    const _camUp = new THREE.Vector3(0, 1, 0);
+    const cameraRig = createCameraRig(camera);
     const _camFwd = new THREE.Vector3(0, 0, -1);
 
     function updateCamera(dt, totalTimeSec, playerMode) {
         const snap = cameraSnapPending;
         cameraSnapPending = false;
-        const posAlpha = snap ? 1.0 : expAlpha(13.0, dt);
-
-        if (playerMode === 'walking') {
-            const targetFov = 58.0;
-            if (Math.abs(camera.fov - targetFov) > 0.01) {
-                camera.fov += (targetFov - camera.fov) * (snap ? 1.0 : expAlpha(10.0, dt));
-                camera.updateProjectionMatrix();
-            }
-            camera.up.set(0, 1, 0);
-
-            if (!isPointerDown) {
-                let rightInput = 0;
-                if (activeKeys.d || activeKeys.ArrowRight) rightInput += 1;
-                if (activeKeys.a || activeKeys.ArrowLeft) rightInput -= 1;
-                let fwdInput = 0;
-                if (activeKeys.w || activeKeys.ArrowUp) fwdInput += 1;
-                if (activeKeys.s || activeKeys.ArrowDown) fwdInput -= 1;
-                if (rightInput !== 0 && (fwdInput !== 0 || rightInput !== 0)) {
-                    walkCamYaw = wrapAngle(walkCamYaw - rightInput * 0.55 * dt);
-                }
-            }
-
-            const wp = charSys.walkerGroup.position;
-            const cosP = Math.cos(walkCamPitch);
-            const sinP = Math.sin(walkCamPitch);
-            const wx = wp.x + Math.sin(walkCamYaw) * cosP * walkCamDist;
-            const wy = wp.y + 1.45 + sinP * walkCamDist;
-            const wz = wp.z + Math.cos(walkCamYaw) * cosP * walkCamDist;
-            const minGround = getTerrainHeight(wx, wz) + 0.45;
-            _desiredCamPos.set(wx, Math.max(wy, minGround), wz);
-            camera.position.lerp(_desiredCamPos, posAlpha);
-            camera.lookAt(wp.x, wp.y + 1.32, wp.z);
-            return;
-        }
-
-        const st = physics.state;
-        const carRoot = carEntity.carRoot;
-        const carChassis = carEntity.carChassis;
-        carRoot.updateMatrixWorld(true);
-
-        if (isPointerDown) {
-            lookHoldTimer = 2.2;
-        } else if (lookHoldTimer > 0.0) {
-            lookHoldTimer = Math.max(0.0, lookHoldTimer - dt);
-        }
-        const shouldHoldLook = isPointerDown || lookHoldTimer > 0.0 || st.speedKmh < 8;
-
-        if (cameraMode === 'chase') {
-            const targetFov = 52.0 + clamp(st.speedKmh / 320.0, 0.0, 1.0) * 11.0;
-            if (Math.abs(camera.fov - targetFov) > 0.005) {
-                camera.fov += (targetFov - camera.fov) * (snap ? 1.0 : expAlpha(8.0, dt));
-                camera.updateProjectionMatrix();
-            }
-            camera.up.set(0, 1, 0);
-
-            if (!shouldHoldLook) {
-                const spring = expAlpha(1.4, dt);
-                driveLookYaw += (0.0 - driveLookYaw) * spring;
-                driveLookPitch += (0.0 - driveLookPitch) * spring;
-            }
-
-            const carYaw = carRoot.rotation.y;
-            if (snap) {
-                chaseHeadingYaw = carYaw;
-            } else {
-                let targetHeadingYaw = carYaw;
-                if (st.vx > 3.5 && Math.hypot(st.vx, st.vy) > 5.0) {
-                    const sinY = Math.sin(carYaw);
-                    const cosY = Math.cos(carYaw);
-                    const worldVx = -sinY * st.vx - cosY * st.vy;
-                    const worldVz = -cosY * st.vx + sinY * st.vy;
-                    const velYaw = Math.atan2(-worldVx, -worldVz);
-                    const velDiff = wrapAngle(velYaw - carYaw);
-                    targetHeadingYaw = carYaw + 0.30 * velDiff;
-                }
-                chaseHeadingYaw = wrapAngle(chaseHeadingYaw + wrapAngle(targetHeadingYaw - chaseHeadingYaw) * expAlpha(10.0, dt));
-            }
-
-            const chaseDist = 6.1 * camZoom;
-            const chaseHeight = 2.08 * Math.sqrt(camZoom);
-            const totalYaw = chaseHeadingYaw + driveLookYaw;
-            const totalPitch = clamp(0.14 + driveLookPitch - st.roadPitch * 0.45, -0.15, 0.72);
-            const cosP = Math.cos(totalPitch);
-
-            const cx = carRoot.position.x + Math.sin(totalYaw) * cosP * chaseDist;
-            const cy = carRoot.position.y + chaseHeight + Math.sin(totalPitch) * chaseDist;
-            const cz = carRoot.position.z + Math.cos(totalYaw) * cosP * chaseDist;
-            const minGround = getTerrainHeight(cx, cz) + 0.55;
-
-            _desiredCamPos.set(cx, Math.max(cy, minGround), cz);
-            camera.position.lerp(_desiredCamPos, posAlpha);
-
-            _lookTarget.set(0, 0.92, -2.8);
-            carRoot.localToWorld(_lookTarget);
-            camera.lookAt(_lookTarget);
-        } else if (cameraMode === 'cockpit') {
-            const cockpitZoom = clamp(camZoom, 0.85, 1.12);
-            const targetFov = clamp(63.0 * cockpitZoom, 46.0, 82.0);
-            if (Math.abs(camera.fov - targetFov) > 0.005) {
-                camera.fov += (targetFov - camera.fov) * (snap ? 1.0 : expAlpha(10.0, dt));
-                camera.updateProjectionMatrix();
-            }
-
-            if (!shouldHoldLook) {
-                const spring = expAlpha(1.4, dt);
-                driveLookYaw += (0.0 - driveLookYaw) * spring;
-                driveLookPitch += (0.0 - driveLookPitch) * spring;
-            }
-
-            const speedAmp = clamp(st.speedKmh / 330.0, 0.0, 1.0) * 0.0032;
-            const shakeX = Math.sin(totalTimeSec * 47.0) * speedAmp;
-            const shakeY = Math.cos(totalTimeSec * 61.0) * speedAmp * 0.7;
-
-            const eye = VEHICLE_SPECS.cockpitEyePos;
-            _eyeLocal.set(
-                eye[0] + shakeX - clamp(st.latG, -1.8, 1.8) * 0.010,
-                eye[1] + shakeY,
-                eye[2]
-            );
-            carChassis.localToWorld(camera.position.copy(_eyeLocal));
-
-            const lookYaw = clamp(driveLookYaw, -1.55, 1.55) + st.steerAngle * 0.14;
-            const lookPitch = clamp(driveLookPitch, -0.35, 0.55);
-            const cosLP = Math.cos(lookPitch);
-            _lookLocal.set(
-                eye[0] - Math.sin(lookYaw) * cosLP * 14.0,
-                eye[1] - 0.072 - Math.sin(lookPitch) * 14.0,
-                eye[2] - Math.cos(lookYaw) * cosLP * 14.0
-            );
-            carChassis.localToWorld(_lookTarget.copy(_lookLocal));
-
-            carChassis.getWorldQuaternion(_chassisWorldQuat);
-            _camUp.set(0, 1, 0).applyQuaternion(_chassisWorldQuat).normalize();
-            camera.up.copy(_camUp);
-            camera.lookAt(_lookTarget);
-        } else if (cameraMode === 'engine') {
-            const targetFov = 50.0;
-            if (Math.abs(camera.fov - targetFov) > 0.005) {
-                camera.fov += (targetFov - camera.fov) * (snap ? 1.0 : expAlpha(10.0, dt));
-                camera.updateProjectionMatrix();
-            }
-            camera.up.set(0, 1, 0);
-
-            const engDist = 1.85 * camZoom;
-            const localYaw = Math.PI * 0.22 + driveLookYaw;
-            const localPitch = clamp(0.46 + driveLookPitch, 0.12, 0.92);
-            const cosP = Math.cos(localPitch);
-
-            _eyeLocal.set(
-                Math.sin(localYaw) * cosP * engDist,
-                0.66 + Math.sin(localPitch) * engDist,
-                1.12 + Math.cos(localYaw) * cosP * engDist
-            );
-            carRoot.localToWorld(_desiredCamPos.copy(_eyeLocal));
-            const minGround = getTerrainHeight(_desiredCamPos.x, _desiredCamPos.z) + 0.45;
-            _desiredCamPos.y = Math.max(_desiredCamPos.y, minGround);
-            camera.position.lerp(_desiredCamPos, posAlpha);
-
-            _lookTarget.set(0, 0.62, 1.10);
-            carRoot.localToWorld(_lookTarget);
-            camera.lookAt(_lookTarget);
-        } else if (cameraMode === 'hood') {
-            const targetFov = clamp(66.0 * camZoom, 48.0, 82.0);
-            if (Math.abs(camera.fov - targetFov) > 0.005) {
-                camera.fov += (targetFov - camera.fov) * (snap ? 1.0 : expAlpha(10.0, dt));
-                camera.updateProjectionMatrix();
-            }
-            camera.up.set(0, 1, 0);
-
-            // Clear wiper cowl completely while framing sculpted front hood & track apex
-            _eyeLocal.set(0, 0.92, -1.18);
-            carChassis.localToWorld(camera.position.copy(_eyeLocal));
-
-            const lookYaw = clamp(driveLookYaw, -1.25, 1.25);
-            const lookPitch = clamp(driveLookPitch, -0.35, 0.45);
-            _lookLocal.set(
-                -Math.sin(lookYaw) * 22.0,
-                0.76 - Math.sin(lookPitch) * 14.0,
-                -22.0 * Math.cos(lookYaw)
-            );
-            carChassis.localToWorld(_lookTarget.copy(_lookLocal));
-            camera.lookAt(_lookTarget);
-        } else if (cameraMode === 'orbit') {
-            const targetFov = 42.0;
-            if (Math.abs(camera.fov - targetFov) > 0.005) {
-                camera.fov += (targetFov - camera.fov) * (snap ? 1.0 : expAlpha(10.0, dt));
-                camera.updateProjectionMatrix();
-            }
-            camera.up.set(0, 1, 0);
-
-            if (!isPointerDown) {
-                orbitYaw += dt * 0.24;
-            }
-            const radius = 5.4 * camZoom;
-            const pitch = clamp(0.14 + orbitPitch, 0.03, 0.86);
-            const cosP = Math.cos(pitch);
-            const ox = carRoot.position.x + Math.sin(orbitYaw) * cosP * radius;
-            const oy = carRoot.position.y + 0.68 + Math.sin(pitch) * radius;
-            const oz = carRoot.position.z + Math.cos(orbitYaw) * cosP * radius;
-            const minGround = getTerrainHeight(ox, oz) + 0.55;
-
-            _desiredCamPos.set(ox, Math.max(oy, minGround), oz);
-            camera.position.lerp(_desiredCamPos, posAlpha);
-            camera.lookAt(carRoot.position.x, carRoot.position.y + 0.62, carRoot.position.z);
-        }
+        const nextCamState = cameraRig.update({
+            dt,
+            totalTimeSec,
+            playerMode,
+            cameraMode,
+            snap,
+            camZoom,
+            driveLookYaw,
+            driveLookPitch,
+            lookHoldTimer,
+            isPointerDown,
+            chaseHeadingYaw,
+            orbitYaw,
+            orbitPitch,
+            walkCamYaw,
+            walkCamPitch,
+            walkCamDist,
+            activeKeys,
+            charSys,
+            carEntity,
+            physicsState: physics.state
+        });
+        driveLookYaw = nextCamState.driveLookYaw;
+        driveLookPitch = nextCamState.driveLookPitch;
+        lookHoldTimer = nextCamState.lookHoldTimer;
+        chaseHeadingYaw = nextCamState.chaseHeadingYaw;
+        orbitYaw = nextCamState.orbitYaw;
+        walkCamYaw = nextCamState.walkCamYaw;
     }
 
     // ------------------------------------------------------------------------
@@ -1393,9 +1017,9 @@ export async function init() {
     const _hlOriginVec = new THREE.Vector3();
     const _hlDirVec = new THREE.Vector3();
 
+    const _walkerObstacles = [];
     let totalTimeSec = 0.0;
-    let lastPerfMs = performance.now();
-    let lastRenderedMs = lastPerfMs;
+    let lastRenderedMs = performance.now();
     let smokeEmitTimer = 0.0;
     let sprayEmitTimer = 0.0;
     let aiSprayEmitTimer = 0.0;
@@ -1408,7 +1032,8 @@ export async function init() {
     let prevManualMode = physics.state.manualMode;
 
     function syncActiveKeys() {
-        for (const k of Object.keys(physicalKeys)) {
+        for (let i = 0; i < PHYSICAL_KEY_NAMES.length; i++) {
+            const k = PHYSICAL_KEY_NAMES[i];
             activeKeys[k] = Boolean(physicalKeys[k] || (virtualKeys && virtualKeys[k]));
         }
         if (virtualKeys) {
@@ -1429,7 +1054,6 @@ export async function init() {
     function stepFrame(nowMs) {
         // 0. Zero-power background tab skip
         if (typeof document !== 'undefined' && document.hidden) {
-            lastPerfMs = nowMs;
             lastRenderedMs = nowMs;
             requestAnimationFrame(stepFrame);
             return;
@@ -1446,7 +1070,6 @@ export async function init() {
         }
 
         const rawDt = Math.max(0.0005, (nowMs - lastRenderedMs) / 1000.0);
-        lastPerfMs = nowMs;
         lastRenderedMs = nowMs;
         const dt = Math.min(rawDt, 0.05);
         totalTimeSec += dt;
@@ -1508,9 +1131,11 @@ export async function init() {
             prevDrivingThrottle = physics.state.throttle;
         } else {
             prevDrivingThrottle = 0.0;
-            const obstacles = aiRacers.getObstacleList();
-            obstacles.push(carEntity.carRoot);
-            charSys.updateWalker(dt, activeKeys, walkCamYaw, obstacles);
+            _walkerObstacles.length = 0;
+            const aiObs = aiRacers.getObstacleList();
+            for (let i = 0; i < aiObs.length; i++) _walkerObstacles.push(aiObs[i]);
+            _walkerObstacles.push(carEntity.carRoot);
+            charSys.updateWalker(dt, activeKeys, walkCamYaw, _walkerObstacles);
 
             const charState = charSys.getState();
             const isMoving = charState.activeClip === 'Walk' || charState.activeClip === 'Run';
@@ -1882,7 +1507,6 @@ export async function init() {
                     lowFpsStreak = 0;
                     highFpsStreak = 0;
                     if (activeSettings.mode === 'auto' && curIdx > 0) {
-                        autoFailedTiers.add(activeGraphicsTier);
                         applyGraphicsQuality(TIER_ORDER[curIdx - 1], 'auto', null, false);
                     } else if (activeSettings.dpr > 0.52) {
                         applySettings({ ...activeSettings, dpr: clamp(activeSettings.dpr - 0.10, 0.5, 1.5) }, { announce: false, persist: false });
@@ -1895,7 +1519,6 @@ export async function init() {
                         if (activeSettings.dpr > Math.max(0.5, curPreset.minDpr) + 0.02) {
                             applySettings({ ...activeSettings, dpr: clamp(activeSettings.dpr - 0.10, 0.5, 1.5) }, { announce: false, persist: false });
                         } else if (activeSettings.mode === 'auto' && curIdx > 0) {
-                            autoFailedTiers.add(activeGraphicsTier);
                             applyGraphicsQuality(TIER_ORDER[curIdx - 1], 'auto', null, false);
                         }
                     }
@@ -2064,8 +1687,7 @@ export async function init() {
         enumerable: true
     });
 
-    lastPerfMs = performance.now();
-    lastRenderedMs = lastPerfMs;
+    lastRenderedMs = performance.now();
     requestAnimationFrame(stepFrame);
     return simHandle;
 }
