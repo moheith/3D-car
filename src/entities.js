@@ -891,11 +891,181 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         targetWheel.add(steeringHeroDetails);
     }
 
+    let clusterStaticCanvas = null;
+    let clusterDirty = true;
+
+    function buildStaticClusterBackdrop(W, H) {
+        if (typeof document === 'undefined') return null;
+        const cvs = document.createElement('canvas');
+        cvs.width = W;
+        cvs.height = H;
+        const sctx = cvs.getContext ? cvs.getContext('2d') : null;
+        if (!sctx || typeof sctx.save !== 'function' || typeof sctx.arc !== 'function') return null;
+
+        // 1. Deep Carbon Backdrop
+        const bgGrad = sctx.createLinearGradient(0, 0, 0, H);
+        bgGrad.addColorStop(0.0, '#070a10');
+        bgGrad.addColorStop(0.5, '#040609');
+        bgGrad.addColorStop(1.0, '#090d14');
+        sctx.fillStyle = bgGrad;
+        sctx.fillRect(0, 0, W, H);
+
+        // Outer metallic hairline cards left & right
+        sctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+        sctx.lineWidth = 2;
+        drawRoundedRect(sctx, 18, 22, 294, H - 44, 16);
+        sctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
+        sctx.fill();
+        sctx.stroke();
+
+        drawRoundedRect(sctx, 712, 22, 294, H - 44, 16);
+        sctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
+        sctx.fill();
+        sctx.stroke();
+
+        // 2. Center Tachometer Static Face, Bevel, Redline Arc, 46 Ticks & Digits 0..9
+        const cx = 512;
+        const cy = 260;
+        const dialR = 204;
+        const dialScaleX = 0.748;
+        const startAng = Math.PI * 0.75;
+        const sweepAng = Math.PI * 1.50;
+        const maxRpm = 9000;
+
+        sctx.save();
+        sctx.translate(cx, cy);
+        sctx.scale(dialScaleX, 1.0);
+
+        const dialGrad = sctx.createRadialGradient(0, -20, 40, 0, 0, dialR);
+        dialGrad.addColorStop(0.0, '#141108');
+        dialGrad.addColorStop(0.76, '#080a0f');
+        dialGrad.addColorStop(1.0, '#1e293b');
+        sctx.fillStyle = dialGrad;
+        sctx.beginPath();
+        sctx.arc(0, 0, dialR, 0, Math.PI * 2);
+        sctx.fill();
+
+        sctx.strokeStyle = '#facc15';
+        sctx.lineWidth = 5;
+        sctx.beginPath();
+        sctx.arc(0, 0, dialR - 3, 0, Math.PI * 2);
+        sctx.stroke();
+
+        sctx.strokeStyle = '#dc2626';
+        sctx.lineWidth = 12;
+        sctx.beginPath();
+        sctx.arc(0, 0, dialR - 12, startAng + sweepAng * (7800 / maxRpm), startAng + sweepAng);
+        sctx.stroke();
+
+        for (let t = 0; t <= 45; t++) {
+            const frac = t / 45;
+            const ang = startAng + sweepAng * frac;
+            const isMajor = (t % 5 === 0);
+            const rOut = dialR - 14;
+            const rIn = isMajor ? (dialR - 36) : (dialR - 25);
+            sctx.strokeStyle = frac >= (7800 / maxRpm) ? '#ef4444' : (isMajor ? '#f8fafc' : '#94a3b8');
+            sctx.lineWidth = isMajor ? 4 : 2;
+            sctx.beginPath();
+            sctx.moveTo(Math.cos(ang) * rIn, Math.sin(ang) * rIn);
+            sctx.lineTo(Math.cos(ang) * rOut, Math.sin(ang) * rOut);
+            sctx.stroke();
+
+            if (isMajor) {
+                const digit = t / 5;
+                const rText = dialR - 58;
+                sctx.save();
+                sctx.translate(Math.cos(ang) * rText, Math.sin(ang) * rText);
+                sctx.scale(1.0 / dialScaleX, 1.0);
+                sctx.fillStyle = digit >= 8 ? '#ef4444' : '#f8fafc';
+                sctx.font = 'bold 26px "Segoe UI", Arial, sans-serif';
+                sctx.textAlign = 'center';
+                sctx.textBaseline = 'middle';
+                sctx.fillText(String(digit), 0, 0);
+                sctx.restore();
+            }
+        }
+        sctx.restore();
+
+        sctx.fillStyle = '#94a3b8';
+        sctx.font = '600 13px "Segoe UI", Arial, sans-serif';
+        sctx.textAlign = 'center';
+        sctx.fillText('x1000 RPM', cx, cy - 68);
+
+        // Static Left TFT Labels & Progress Wells
+        sctx.textBaseline = 'middle';
+        sctx.textAlign = 'right';
+        sctx.fillStyle = '#cbd5e1';
+        sctx.font = '700 15px "Segoe UI", Arial, sans-serif';
+        sctx.fillText('MANETTINO', 278, 65);
+
+        sctx.textAlign = 'left';
+        sctx.fillStyle = '#94a3b8';
+        sctx.font = '700 16px "Segoe UI", Arial, sans-serif';
+        sctx.fillText('TURBO BOOST', 38, 118);
+        drawRoundedRect(sctx, 38, 136, 254, 16, 6);
+        sctx.fillStyle = '#0f172a';
+        sctx.fill();
+
+        sctx.fillStyle = '#94a3b8';
+        sctx.fillText('OIL TEMP', 38, 184);
+        drawRoundedRect(sctx, 38, 202, 254, 12, 5);
+        sctx.fillStyle = '#0f172a';
+        sctx.fill();
+
+        sctx.fillStyle = '#94a3b8';
+        sctx.fillText('H2O TEMP', 38, 244);
+        drawRoundedRect(sctx, 38, 262, 254, 12, 5);
+        sctx.fillStyle = '#0f172a';
+        sctx.fill();
+
+        drawRoundedRect(sctx, 38, 326, 122, 16, 5);
+        sctx.fillStyle = '#0f172a';
+        sctx.fill();
+        drawRoundedRect(sctx, 170, 326, 122, 16, 5);
+        sctx.fillStyle = '#0f172a';
+        sctx.fill();
+
+        // Static Right TFT Header, Mini Chassis Silhouette & Lap Box
+        sctx.textAlign = 'left';
+        sctx.fillStyle = '#f8fafc';
+        sctx.font = '800 18px "Segoe UI", Arial, sans-serif';
+        sctx.fillText('TIRE MON', 732, 56);
+        sctx.textAlign = 'right';
+        sctx.fillStyle = '#38bdf8';
+        sctx.font = '800 18px "Segoe UI", Arial, sans-serif';
+        sctx.fillText('14.1 V', 988, 56);
+
+        drawRoundedRect(sctx, 836, 98, 44, 120, 12);
+        sctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+        sctx.fill();
+        sctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
+        sctx.lineWidth = 2;
+        sctx.stroke();
+
+        drawRoundedRect(sctx, 732, 254, 254, 198, 12);
+        sctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+        sctx.fill();
+        sctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+        sctx.lineWidth = 2;
+        sctx.stroke();
+
+        sctx.textAlign = 'left';
+        sctx.fillStyle = '#94a3b8';
+        sctx.font = '700 15px "Segoe UI", Arial, sans-serif';
+        sctx.fillText('CURRENT LAP', 750, 326);
+        sctx.fillText('BEST LAP', 750, 396);
+        return cvs;
+    }
+
     function renderCockpitCluster(physicsState, isSliding, simState) {
         if (!clusterSurface) return;
         const { ctx, tex } = clusterSurface;
         const W = 1024;
         const H = 512;
+
+        if (!clusterStaticCanvas) {
+            clusterStaticCanvas = buildStaticClusterBackdrop(W, H);
+        }
 
         const rpm = clamp(physicsState && typeof physicsState.rpm === 'number' ? physicsState.rpm : VEHICLE_SPECS.idleRpm, 0, 9200);
         const speedKmh = Math.round(Math.abs(physicsState && typeof physicsState.speedKmh === 'number' ? physicsState.speedKmh : 0));
@@ -923,28 +1093,15 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         const lapTimeMs = (simState && simState.lapTimeMs) || 0;
         const bestLapMs = (simState && simState.bestLapMs) || null;
 
-        // 1. Deep Carbon Backdrop + Outer Metallic Hairline
-        const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
-        bgGrad.addColorStop(0.0, '#070a10');
-        bgGrad.addColorStop(0.5, '#040609');
-        bgGrad.addColorStop(1.0, '#090d14');
-        ctx.fillStyle = bgGrad;
-        ctx.fillRect(0, 0, W, H);
+        // 1. Blit pre-rendered static carbon backdrop, cards, dial ticks, digits & labels (<0.1ms!)
+        if (clusterStaticCanvas && typeof ctx.drawImage === 'function') {
+            ctx.drawImage(clusterStaticCanvas, 0, 0);
+        } else {
+            ctx.fillStyle = '#070a10';
+            ctx.fillRect(0, 0, W, H);
+        }
 
-        // Subtle panel cards left & right
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
-        ctx.lineWidth = 2;
-        drawRoundedRect(ctx, 18, 22, 294, H - 44, 16);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
-        ctx.fill();
-        ctx.stroke();
-
-        drawRoundedRect(ctx, 712, 22, 294, H - 44, 16);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
-        ctx.fill();
-        ctx.stroke();
-
-        // 2. Center Analog+Digital Ferrari Tachometer (perspective aspect-compensated true circle)
+        // 2. Dynamic Center RPM Sweep Arc, Gear, Speed & Crimson Needle
         const cx = 512;
         const cy = 260;
         const dialR = 204;
@@ -959,73 +1116,15 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         ctx.save();
         ctx.translate(cx, cy);
         ctx.scale(dialScaleX, 1.0);
-
-        // Outer metallic chrome & yellow-gold bevel
-        const dialGrad = ctx.createRadialGradient(0, -20, 40, 0, 0, dialR);
-        dialGrad.addColorStop(0.0, '#141108');
-        dialGrad.addColorStop(0.76, '#080a0f');
-        dialGrad.addColorStop(1.0, '#1e293b');
-        ctx.fillStyle = dialGrad;
-        ctx.beginPath();
-        ctx.arc(0, 0, dialR, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = '#facc15';
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.arc(0, 0, dialR - 3, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Dynamic glowing RPM sweep arc
         ctx.strokeStyle = rpm >= 7800 ? '#ef4444' : (rpm >= 6200 ? '#f59e0b' : '#facc15');
         ctx.lineWidth = 10;
         ctx.beginPath();
         ctx.arc(0, 0, dialR - 22, startAng, arcEnd);
         ctx.stroke();
-
-        // Redline arc (7.8k..9.0k)
-        ctx.strokeStyle = '#dc2626';
-        ctx.lineWidth = 12;
-        ctx.beginPath();
-        ctx.arc(0, 0, dialR - 12, startAng + sweepAng * (7800 / maxRpm), startAng + sweepAng);
-        ctx.stroke();
-
-        // Tick marks & numbers 0..9
-        for (let t = 0; t <= 45; t++) {
-            const frac = t / 45;
-            const ang = startAng + sweepAng * frac;
-            const isMajor = (t % 5 === 0);
-            const rOut = dialR - 14;
-            const rIn = isMajor ? (dialR - 36) : (dialR - 25);
-            ctx.strokeStyle = frac >= (7800 / maxRpm) ? '#ef4444' : (isMajor ? '#f8fafc' : '#94a3b8');
-            ctx.lineWidth = isMajor ? 4 : 2;
-            ctx.beginPath();
-            ctx.moveTo(Math.cos(ang) * rIn, Math.sin(ang) * rIn);
-            ctx.lineTo(Math.cos(ang) * rOut, Math.sin(ang) * rOut);
-            ctx.stroke();
-
-            if (isMajor) {
-                const digit = t / 5;
-                const rText = dialR - 58;
-                ctx.save();
-                ctx.translate(Math.cos(ang) * rText, Math.sin(ang) * rText);
-                ctx.scale(1.0 / dialScaleX, 1.0);
-                ctx.fillStyle = digit >= 8 ? '#ef4444' : '#f8fafc';
-                ctx.font = 'bold 26px "Segoe UI", Arial, sans-serif';
-                ctx.textAlign = 'center';
-                ctx.textBaseline = 'middle';
-                ctx.fillText(String(digit), 0, 0);
-                ctx.restore();
-            }
-        }
         ctx.restore();
 
         // Unscaled crisp centered Gear & Speed inside tachometer center
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '600 13px "Segoe UI", Arial, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('x1000 RPM', cx, cy - 68);
-
         ctx.fillStyle = rawGear < 0 ? '#ef4444' : '#facc15';
         ctx.font = '900 70px "Segoe UI", Arial, sans-serif';
         ctx.fillText(gearLabel, cx, cy - 10);
@@ -1063,7 +1162,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         ctx.stroke();
         ctx.restore();
 
-        // 3. Left TFT Panel (Mode, Boost, Oil/Water Temps, Throttle/Brake, TC/ABS/ESC)
+        // 3. Dynamic Left TFT Values (Mode badge, Boost, Temps, Pedals, Assists)
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         drawRoundedRect(ctx, 36, 42, 258, 44, 10);
@@ -1080,46 +1179,29 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         ctx.font = '700 15px "Segoe UI", Arial, sans-serif';
         ctx.fillText('MANETTINO', 278, 65);
 
-        // Boost gauge bar
-        ctx.textAlign = 'left';
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '700 16px "Segoe UI", Arial, sans-serif';
-        ctx.fillText('TURBO BOOST', 38, 118);
-        ctx.textAlign = 'right';
         ctx.fillStyle = '#38bdf8';
         ctx.font = '800 24px "Segoe UI", Arial, sans-serif';
         ctx.fillText(`${boostBar.toFixed(2)} BAR`, 292, 118);
 
-        drawRoundedRect(ctx, 38, 136, 254, 16, 6);
-        ctx.fillStyle = '#0f172a';
-        ctx.fill();
         if (boostBar > 0.02) {
             drawRoundedRect(ctx, 40, 138, Math.max(8, 250 * (boostBar / 1.85)), 12, 5);
             ctx.fillStyle = boostBar > 1.45 ? '#ef4444' : '#38bdf8';
             ctx.fill();
         }
 
-        // Oil & Coolant Temps
-        const drawTempRow = (yRow, label, valC, maxC, col) => {
-            ctx.textAlign = 'left';
-            ctx.fillStyle = '#94a3b8';
-            ctx.font = '700 16px "Segoe UI", Arial, sans-serif';
-            ctx.fillText(label, 38, yRow);
-            ctx.textAlign = 'right';
-            ctx.fillStyle = '#f8fafc';
-            ctx.font = '800 22px "Segoe UI", Arial, sans-serif';
-            ctx.fillText(`${valC} °C`, 292, yRow);
-            drawRoundedRect(ctx, 38, yRow + 18, 254, 12, 5);
-            ctx.fillStyle = '#0f172a';
-            ctx.fill();
-            drawRoundedRect(ctx, 40, yRow + 20, 250 * clamp(valC / maxC, 0.1, 1.0), 8, 4);
-            ctx.fillStyle = col;
-            ctx.fill();
-        };
-        drawTempRow(184, 'OIL TEMP', oilTemp, 140, '#f59e0b');
-        drawTempRow(244, 'H2O TEMP', waterTemp, 120, '#22c55e');
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '800 22px "Segoe UI", Arial, sans-serif';
+        ctx.fillText(`${oilTemp} °C`, 292, 184);
+        drawRoundedRect(ctx, 40, 204, 250 * clamp(oilTemp / 140, 0.1, 1.0), 8, 4);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fill();
 
-        // Throttle & Brake pedal telemetry
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(`${waterTemp} °C`, 292, 244);
+        drawRoundedRect(ctx, 40, 264, 250 * clamp(waterTemp / 120, 0.1, 1.0), 8, 4);
+        ctx.fillStyle = '#22c55e';
+        ctx.fill();
+
         ctx.textAlign = 'left';
         ctx.fillStyle = '#22c55e';
         ctx.font = '700 15px "Segoe UI", Arial, sans-serif';
@@ -1128,24 +1210,17 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         ctx.fillStyle = '#ef4444';
         ctx.fillText(`BRK ${brakePct}%`, 292, 308);
 
-        drawRoundedRect(ctx, 38, 326, 122, 16, 5);
-        ctx.fillStyle = '#0f172a';
-        ctx.fill();
         if (throttlePct > 0) {
             drawRoundedRect(ctx, 40, 328, Math.max(6, 118 * (throttlePct / 100)), 12, 4);
             ctx.fillStyle = '#22c55e';
             ctx.fill();
         }
-        drawRoundedRect(ctx, 170, 326, 122, 16, 5);
-        ctx.fillStyle = '#0f172a';
-        ctx.fill();
         if (brakePct > 0) {
             drawRoundedRect(ctx, 172, 328, Math.max(6, 118 * (brakePct / 100)), 12, 4);
             ctx.fillStyle = '#ef4444';
             ctx.fill();
         }
 
-        // TC / ABS / ESC assist pills
         const badges = [
             { k: 'TC', v: isSliding ? 'SLIP' : modeMeta.tc, active: !isSliding && modeMeta.tc !== 'OFF', warn: isSliding },
             { k: 'ABS', v: modeMeta.abs, active: true, warn: brakePct > 85 },
@@ -1169,24 +1244,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
             ctx.fillText(b.v, bx + 40, 426);
         }
 
-        // 4. Right TFT Panel (4-Tire Temp/PSI + Lap / Sector / 14.1V)
-        ctx.textAlign = 'left';
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '800 18px "Segoe UI", Arial, sans-serif';
-        ctx.fillText('TIRE MON', 732, 56);
-        ctx.textAlign = 'right';
-        ctx.fillStyle = '#38bdf8';
-        ctx.font = '800 18px "Segoe UI", Arial, sans-serif';
-        ctx.fillText('14.1 V', 988, 56);
-
-        // Mini chassis silhouette
-        drawRoundedRect(ctx, 836, 98, 44, 120, 12);
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
+        // 4. Dynamic Right TFT Values (4-Tire Temp/PSI + Lap / Sector)
         const tireBoxes = [
             { label: 'FL', x: 734, y: 88, temp: Math.round(tireTempC[0]) },
             { label: 'FR', x: 894, y: 88, temp: Math.round(tireTempC[1]) },
@@ -1216,14 +1274,6 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
             ctx.fillText(`${psi} PSI`, tb.x + 46, tb.y + 44);
         }
 
-        // Lap & Sector box
-        drawRoundedRect(ctx, 732, 254, 254, 198, 12);
-        ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
         ctx.textAlign = 'left';
         ctx.fillStyle = '#facc15';
         ctx.font = '800 22px "Segoe UI", Arial, sans-serif';
@@ -1234,16 +1284,10 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         ctx.fillText(`SECTOR ${sectorNum}`, 968, 286);
 
         ctx.textAlign = 'left';
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '700 15px "Segoe UI", Arial, sans-serif';
-        ctx.fillText('CURRENT LAP', 750, 326);
         ctx.fillStyle = '#ffffff';
         ctx.font = '800 32px "Segoe UI", Arial, sans-serif';
         ctx.fillText(formatLapTime(lapTimeMs), 750, 358);
 
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '700 15px "Segoe UI", Arial, sans-serif';
-        ctx.fillText('BEST LAP', 750, 396);
         ctx.fillStyle = '#a855f7';
         ctx.font = '800 26px "Segoe UI", Arial, sans-serif';
         ctx.fillText(formatLapTime(bestLapMs), 750, 426);
@@ -1660,10 +1704,13 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         const roundedSpd = Math.round(speedKmh);
         const lapMsBucket = simState && typeof simState.lapTimeMs === 'number' ? Math.floor(simState.lapTimeMs / 100) : 0;
         const clusterSig = `${curGear}|${activeMode}|${roundedSpd}|${roundedRpm}|${lapMsBucket}|${isSliding ? 1 : 0}`;
-        const mustRedraw = (curGear !== lastClusterGear || activeMode !== lastClusterMode);
-        // Skip redundant 1024x512 Canvas2D GPU uploads when stationary or unchanged (major 1st-person frame-pacing win!)
-        if (mustRedraw || (clusterRedrawTimer >= clusterRedrawInterval && clusterSig !== lastClusterSig)) {
+        // Skip redundant 1024x512 Canvas2D redraws & 2MB GPU uploads when outside cockpit view or unchanged!
+        const mustRedraw = clusterDirty || (curGear !== lastClusterGear || activeMode !== lastClusterMode);
+        if (!cockpitViewActive && lastClusterSig !== '') {
+            clusterDirty = true;
+        } else if (mustRedraw || (clusterRedrawTimer >= clusterRedrawInterval && clusterSig !== lastClusterSig)) {
             clusterRedrawTimer = 0.0;
+            clusterDirty = false;
             lastClusterGear = curGear;
             lastClusterMode = activeMode;
             lastClusterSig = clusterSig;
@@ -1691,8 +1738,8 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         }
         if (matRim) matRim.envMapIntensity = activeCinemaOn ? 1.52 : 1.25;
         if (matChrome) {
-            matChrome.envMapIntensity = cockpitViewActive ? 0.82 : (activeCinemaOn ? 1.48 : 1.22);
-            matChrome.roughness = cockpitViewActive ? 0.16 : 0.07;
+            matChrome.envMapIntensity = cockpitViewActive ? 0.62 : (activeCinemaOn ? 1.48 : 1.22);
+            matChrome.roughness = cockpitViewActive ? 0.24 : 0.07;
         }
     }
 
@@ -1700,6 +1747,10 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         const next = Boolean(active);
         if (cockpitViewActive === next) return;
         cockpitViewActive = next;
+        if (next) {
+            clusterDirty = true;
+            clusterRedrawTimer = 1.0;
+        }
         applyReflectiveMaterialTuning();
     }
 
