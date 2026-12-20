@@ -354,20 +354,31 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
         }
     }
 
+    function syncBoneWorldMatrix(bone) {
+        if (!bone) return;
+        bone.updateMatrix();
+        if (bone.parent) {
+            bone.matrixWorld.multiplyMatrices(bone.parent.matrixWorld, bone.matrix);
+        } else {
+            bone.matrixWorld.copy(bone.matrix);
+        }
+    }
+
     /**
      * Solves analytical 2-bone Shoulder -> Elbow -> Hand IK in `seatedDriver` local frame.
      * Every arm bone in `driver_seated.glb` extends along its local `+Y` axis.
+     * Expects `seatedDriver.matrixWorld` (including torso/clavicles) to already be updated once per frame.
      */
     function solveTwoBoneArmIK(armBone, foreArmBone, handBone, targetPos, polePos, L1, L2) {
         if (!armBone || !foreArmBone || !restQuats[armBone.name] || !restQuats[foreArmBone.name]) return;
 
-        // 1. Reset arm & forearm to rest pose so we preserve anatomical twist and prevent drift
+        // 1. Reset arm & forearm to rest pose and propagate only the 2 arm bone matrices (zero finger-subtree recursion!)
         armBone.quaternion.copy(restQuats[armBone.name]);
         foreArmBone.quaternion.copy(restQuats[foreArmBone.name]);
-        if (armBone.parent) armBone.parent.updateMatrixWorld(true);
+        syncBoneWorldMatrix(armBone);
+        syncBoneWorldMatrix(foreArmBone);
 
         // Compute shoulder position in seatedDriver local space (independent of chassis world transform)
-        seatedDriver.updateMatrixWorld(true);
         _shoulderPos.setFromMatrixPosition(armBone.matrixWorld);
         seatedDriver.worldToLocal(_shoulderPos);
 
@@ -417,7 +428,8 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
         } else {
             armBone.quaternion.copy(_parentWorldQ);
         }
-        armBone.updateMatrixWorld(true);
+        syncBoneWorldMatrix(armBone);
+        syncBoneWorldMatrix(foreArmBone);
 
         // 4. Apply minimal swing to ForeArm bone
         foreArmBone.getWorldQuaternion(_parentWorldQ);
@@ -427,7 +439,7 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
 
         armBone.getWorldQuaternion(_parentInvQ).invert();
         foreArmBone.quaternion.copy(_parentInvQ).multiply(_parentWorldQ);
-        foreArmBone.updateMatrixWorld(true);
+        syncBoneWorldMatrix(foreArmBone);
 
         // 5. Lock hand palm/finger curl to rotating steering wheel (smooth blend with forearm for zero wrist snap)
         if (handBone && restQuats[handBone.name]) {
@@ -437,24 +449,24 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
                 foreArmBone.getWorldQuaternion(_parentInvQ).invert();
                 handBone.quaternion.copy(_parentInvQ).multiply(_handWheelTargetQ);
 
-                handBone.updateMatrixWorld(true);
+                syncBoneWorldMatrix(handBone);
                 handBone.getWorldQuaternion(_parentWorldQ);
                 _handLocalUp.copy(LOCAL_Y_AXIS).applyQuaternion(_parentWorldQ).normalize();
                 _swingQ.setFromUnitVectors(_handLocalUp, _lowerDir);
                 _deltaQ.identity().slerp(_swingQ, 0.14);
                 _parentWorldQ.premultiply(_deltaQ);
                 handBone.quaternion.copy(_parentInvQ).multiply(_parentWorldQ);
-                handBone.updateMatrixWorld(true);
+                syncBoneWorldMatrix(handBone);
             } else {
                 handBone.quaternion.copy(restQuats[handBone.name]);
-                handBone.updateMatrixWorld(true);
+                syncBoneWorldMatrix(handBone);
                 handBone.getWorldQuaternion(_parentWorldQ);
                 _handLocalUp.copy(LOCAL_Y_AXIS).applyQuaternion(_parentWorldQ).normalize();
                 _swingQ.setFromUnitVectors(_handLocalUp, _lowerDir);
                 _parentWorldQ.premultiply(_swingQ);
                 foreArmBone.getWorldQuaternion(_parentInvQ).invert();
                 handBone.quaternion.copy(_parentInvQ).multiply(_parentWorldQ);
-                handBone.updateMatrixWorld(true);
+                syncBoneWorldMatrix(handBone);
             }
         }
     }
@@ -511,7 +523,8 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
         _poleL.set(-0.75, 0.16, 0.04);
         _poleR.set(0.06, 0.16, 0.04);
 
-        // 3. Solve Analytical 2-Bone Arm IK for Left & Right Arms
+        // 3. Update torso/clavicle world matrices ONCE, then solve analytical 2-bone IK for both arms
+        seatedDriver.updateMatrixWorld(true);
         solveTwoBoneArmIK(
             bones.LeftArm, bones.LeftForeArm, bones.LeftHand,
             _targetL, _poleL, armLengths.L1, armLengths.L2
