@@ -93,24 +93,23 @@ export function createRossoCrinkleMaps(maxAniso = 8) {
     for (let y = 0; y < s; y++) {
         for (let x = 0; x < s; x++) {
             const idx = y * s + x;
-            // Multi-octave tileable crinkle grain
-            const w1 = Math.sin(x * 0.78 + Math.cos(y * 0.61) * 2.1);
-            const w2 = Math.cos(y * 0.92 + Math.sin(x * 0.73) * 1.9);
+            // Fine isotropic Ferrari baked powdercoat wrinkle grain (no coarse stucco!)
+            const w1 = Math.sin(x * 1.15 + Math.cos(y * 0.97) * 1.4);
+            const w2 = Math.cos(y * 1.21 + Math.sin(x * 1.07) * 1.4);
             const nFine = seededRand(idx * 1.37 + 19.1) * 2.0 - 1.0;
-            const nMed = Math.sin((x + y) * 0.34 + w1 * 1.4) * 0.5;
-            const h = clamp(0.5 + (w1 * w2) * 0.16 + nMed * 0.14 + nFine * 0.32, 0.0, 1.0);
+            const h = clamp(0.5 + (w1 * w2) * 0.10 + nFine * 0.24, 0.0, 1.0);
             heights[idx] = h;
 
-            // Rich deep Italian Rosso Corsa crimson — stays crimson under ACES + bright sky IBL
-            const shade = 0.74 + h * 0.42;
+            // Rich deep Italian Rosso Corsa crimson — stays velvety crimson under ACES + bright sky IBL
+            const shade = 0.86 + h * 0.24;
             const p = idx * 4;
-            dImg.data[p] = clamp(Math.round(146 * shade), 0, 255);
-            dImg.data[p + 1] = clamp(Math.round(13 * shade), 0, 255);
-            dImg.data[p + 2] = clamp(Math.round(13 * shade), 0, 255);
+            dImg.data[p] = clamp(Math.round(148 * shade), 0, 255);
+            dImg.data[p + 1] = clamp(Math.round(12 * shade), 0, 255);
+            dImg.data[p + 2] = clamp(Math.round(12 * shade), 0, 255);
             dImg.data[p + 3] = 255;
 
-            // Micro-peaks slightly shinier than matte valleys
-            const rVal = clamp(Math.round(205 - h * 58), 115, 225);
+            // Soft micro-pebble sheen
+            const rVal = clamp(Math.round(192 - h * 40), 132, 214);
             rImg.data[p] = rVal;
             rImg.data[p + 1] = rVal;
             rImg.data[p + 2] = rVal;
@@ -119,12 +118,12 @@ export function createRossoCrinkleMaps(maxAniso = 8) {
     }
     dCtx.putImageData(dImg, 0, 0);
     rCtx.putImageData(rImg, 0, 0);
-    const cNor = heightToNormalCanvas(heights, s, 3.6);
+    const cNor = heightToNormalCanvas(heights, s, 1.45);
 
     return {
-        map: finishTex(cDiff, { srgb: true, repeatX: 3, repeatY: 3, anisotropy: maxAniso }),
-        normalMap: finishTex(cNor, { repeatX: 3, repeatY: 3, anisotropy: maxAniso }),
-        roughnessMap: finishTex(cRough, { repeatX: 3, repeatY: 3, anisotropy: maxAniso })
+        map: finishTex(cDiff, { srgb: true, repeatX: 5, repeatY: 5, anisotropy: maxAniso }),
+        normalMap: finishTex(cNor, { repeatX: 5, repeatY: 5, anisotropy: maxAniso }),
+        roughnessMap: finishTex(cRough, { repeatX: 5, repeatY: 5, anisotropy: maxAniso })
     };
 }
 
@@ -222,16 +221,16 @@ export function createCastAlumMaps(maxAniso = 8) {
             const n1 = seededRand(idx * 2.13 + 7.4);
             const n2 = Math.sin(x * 0.22 + y * 0.17) * 0.5 + 0.5;
             const n3 = Math.cos(x * 0.08 - y * 0.11) * 0.5 + 0.5;
-            const h = clamp(n1 * 0.55 + n2 * 0.25 + n3 * 0.20, 0.0, 1.0);
+            const h = clamp(n1 * 0.34 + n2 * 0.33 + n3 * 0.33, 0.0, 1.0);
             heights[idx] = h;
-            const v = clamp(Math.round(132 + h * 46), 110, 195);
+            const v = clamp(Math.round(150 + h * 26), 134, 186);
             const p = idx * 4;
             dImg.data[p] = v;
             dImg.data[p + 1] = clamp(v + 3, 0, 255);
-            dImg.data[p + 2] = clamp(v + 8, 0, 255);
+            dImg.data[p + 2] = clamp(v + 7, 0, 255);
             dImg.data[p + 3] = 255;
 
-            const rVal = clamp(Math.round(128 - h * 40), 74, 155);
+            const rVal = clamp(Math.round(118 - h * 24), 86, 142);
             rImg.data[p] = rVal;
             rImg.data[p + 1] = rVal;
             rImg.data[p + 2] = rVal;
@@ -240,12 +239,12 @@ export function createCastAlumMaps(maxAniso = 8) {
     }
     dCtx.putImageData(dImg, 0, 0);
     rCtx.putImageData(rImg, 0, 0);
-    const cNor = heightToNormalCanvas(heights, s, 1.85);
+    const cNor = heightToNormalCanvas(heights, s, 0.65);
 
     return {
-        map: finishTex(cDiff, { srgb: true, repeatX: 2.5, repeatY: 2.5, anisotropy: maxAniso }),
-        normalMap: finishTex(cNor, { repeatX: 2.5, repeatY: 2.5, anisotropy: maxAniso }),
-        roughnessMap: finishTex(cRough, { repeatX: 2.5, repeatY: 2.5, anisotropy: maxAniso })
+        map: finishTex(cDiff, { srgb: true, repeatX: 3.5, repeatY: 3.5, anisotropy: maxAniso }),
+        normalMap: finishTex(cNor, { repeatX: 3.5, repeatY: 3.5, anisotropy: maxAniso }),
+        roughnessMap: finishTex(cRough, { repeatX: 3.5, repeatY: 3.5, anisotropy: maxAniso })
     };
 }
 
@@ -348,12 +347,12 @@ export function createBraidedSteelMaps(maxAniso = 8) {
     }
     dCtx.putImageData(dImg, 0, 0);
     rCtx.putImageData(rImg, 0, 0);
-    const cNor = heightToNormalCanvas(heights, s, 4.0);
+    const cNor = heightToNormalCanvas(heights, s, 2.2);
 
     return {
-        map: finishTex(cDiff, { srgb: true, repeatX: 10, repeatY: 1, anisotropy: maxAniso }),
-        normalMap: finishTex(cNor, { repeatX: 10, repeatY: 1, anisotropy: maxAniso }),
-        roughnessMap: finishTex(cRough, { repeatX: 10, repeatY: 1, anisotropy: maxAniso })
+        map: finishTex(cDiff, { srgb: true, repeatX: 16, repeatY: 2, anisotropy: maxAniso }),
+        normalMap: finishTex(cNor, { repeatX: 16, repeatY: 2, anisotropy: maxAniso }),
+        roughnessMap: finishTex(cRough, { repeatX: 16, repeatY: 2, anisotropy: maxAniso })
     };
 }
 
