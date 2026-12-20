@@ -4233,9 +4233,17 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     backWall.castShadow = true;
     standGroup.add(backWall);
 
-    const stairMat = new THREE.MeshStandardMaterial({ color: 0x3b4250, roughness: 0.78 });
+    const stairMat = new THREE.MeshStandardMaterial({
+        color: 0x6c7582,
+        map: standConcreteTex.map,
+        normalMap: standConcreteTex.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 0.82,
+        metalness: 0.08
+    });
     const standStairsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(4.2, 6.2, 2.2), stairMat, 2);
     standStairsInst.castShadow = true;
+    standStairsInst.receiveShadow = true;
     _dummyPos.set(-33.6, 3.1, -100.0);
     _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
     standStairsInst.setMatrixAt(0, _dummyMat);
@@ -4243,6 +4251,36 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
     standStairsInst.setMatrixAt(1, _dummyMat);
     standStairsInst.instanceMatrix.needsUpdate = true;
+
+    // Crimson architectural vertical corner fins & brushed steel side-cheek sponsor wraps on grandstand ends
+    const standAccentMat = new THREE.MeshStandardMaterial({ color: 0xa61c1c, roughness: 0.56, metalness: 0.16 });
+    const standSideTrimMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.42, metalness: 0.62 });
+    for (const endZ of [-101.18, -18.82]) {
+        const endCheekFin = new THREE.Mesh(new THREE.BoxGeometry(0.45, 7.2, 0.35), standAccentMat);
+        endCheekFin.position.set(-31.4, 3.6, endZ);
+        const endLowerFascia = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.95, 0.24), standSideTrimMat);
+        endLowerFascia.position.set(-25.8, 1.35, endZ);
+        const endRedStripe = new THREE.Mesh(new THREE.BoxGeometry(12.3, 0.22, 0.28), standAccentMat);
+        endRedStripe.position.set(-25.8, 1.92, endZ);
+        const endDiagBrace = new THREE.Mesh(new THREE.BoxGeometry(0.24, 9.8, 0.24), standSteelMat);
+        endDiagBrace.position.set(-27.6, 5.2, endZ);
+        endDiagBrace.rotation.z = 0.62;
+        standGroup.add(endCheekFin, endLowerFascia, endRedStripe, endDiagBrace);
+    }
+
+    // Two rooftop TV Broadcast Camera Platforms overlooking start/finish grid
+    for (const camZ of [-84.0, -34.0]) {
+        const camDeck = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.18, 3.4), standSteelMat);
+        camDeck.position.set(-20.4, 10.75, camZ);
+        const camRail = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.95, 3.4), standSideTrimMat);
+        camRail.position.set(-19.15, 11.25, camZ);
+        const camBody = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.38, 0.42), new THREE.MeshStandardMaterial({ color: 0x1e2430, roughness: 0.42, metalness: 0.5 }));
+        camBody.position.set(-19.7, 11.75, camZ);
+        const camLens = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.52, 8), new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.18, metalness: 0.8 }));
+        camLens.rotation.z = Math.PI * 0.5;
+        camLens.position.set(-19.2, 11.75, camZ);
+        standGroup.add(camDeck, camRail, camBody, camLens);
+    }
     standGroup.add(standStairsInst);
 
     // Glazed warm-lit VIP Press Box + Grandstand End Windscreens + Canopy Warm LED Soffits + Aisle Handrails
@@ -4499,9 +4537,16 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     // ------------------------------------------------------------------------
     const garagesGroup = new THREE.Group();
     garagesGroup.name = 'pitGaragesComplex';
-    const garageWallMat = new THREE.MeshStandardMaterial({ color: 0x20252e, roughness: 0.65, metalness: 0.25 });
+    const garageWallMat = new THREE.MeshStandardMaterial({
+        color: 0x4b535e,
+        map: concretePbr.map,
+        normalMap: concretePbr.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 0.76,
+        metalness: 0.12
+    });
     const garageFloorMat = new THREE.MeshStandardMaterial({ color: 0x3f4752, roughness: 0.72 });
-    const garageRoofMat = new THREE.MeshStandardMaterial({ color: 0x15181e, roughness: 0.45, metalness: 0.45 });
+    const garageRoofMat = new THREE.MeshStandardMaterial({ color: 0x1e242e, roughness: 0.50, metalness: 0.42 });
     const bayLightMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         emissive: 0xfff5dc,
@@ -4559,8 +4604,69 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     }
     louverInst.instanceMatrix.needsUpdate = true;
 
-    const vipBalconyRail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.05, garageLen), garageRoofMat);
-    vipBalconyRail.position.set(18.3, 5.95, garageCenterZ);
+    // Architectural facade trim band, crimson motorsport stripe & vertical rib piers across pit-garage upper deck fascia!
+    const pitFasciaSilverMat = new THREE.MeshStandardMaterial({ color: 0x9aa4b2, roughness: 0.44, metalness: 0.58 });
+    const pitFasciaRedMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.52, metalness: 0.18 });
+    const upperFasciaTrim = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.30, garageLen), pitFasciaSilverMat);
+    upperFasciaTrim.position.set(18.18, 5.42, garageCenterZ);
+    const upperFasciaRed = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, garageLen), pitFasciaRedMat);
+    upperFasciaRed.position.set(18.20, 5.10, garageCenterZ);
+    const upperDeckTicker = new THREE.Mesh(new THREE.PlaneGeometry(garageLen - 4.0, 0.42), gsTickerMat);
+    upperDeckTicker.position.set(18.10, 4.78, garageCenterZ);
+    upperDeckTicker.rotation.y = -Math.PI * 0.5;
+
+    // Smoked glass balcony balustrade + brushed stanchions replacing solid dark wall bar!
+    const vipBalconyGlassMat = new THREE.MeshStandardMaterial({ color: 0x334155, transparent: true, opacity: 0.28, roughness: 0.14, metalness: 0.5 });
+    const vipBalconyRail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, garageLen), pitFasciaSilverMat);
+    vipBalconyRail.position.set(18.28, 6.48, garageCenterZ);
+    const vipBalconyGlass = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.90, garageLen - 1.0), vipBalconyGlassMat);
+    vipBalconyGlass.position.set(18.28, 5.96, garageCenterZ);
+    const balcPostInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.08, 1.02, 0.08), garageRoofMat, 36);
+    _dummyQuat.identity();
+    _dummyScale.set(1, 1, 1);
+    for (let bi = 0; bi < 36; bi++) {
+        _dummyPos.set(18.28, 5.98, -110.0 + bi * 3.92);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        balcPostInst.setMatrixAt(bi, _dummyMat);
+    }
+    balcPostInst.instanceMatrix.needsUpdate = true;
+
+    // Rooftop HVAC chiller housings & louver exhausts on VIP pavilion roof & rear garage deck
+    const hvacInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.1, 0.95, 2.8), pitFasciaSilverMat, 5);
+    for (let hi = 0; hi < 5; hi++) {
+        _dummyPos.set(25.2, 10.62, -38.0 + hi * 9.5);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        hvacInst.setMatrixAt(hi, _dummyMat);
+    }
+    hvacInst.instanceMatrix.needsUpdate = true;
+
+    // 6 Hospitality Patio Umbrellas along the Pit Terrace overlooking the start/finish straight
+    const umbPoleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.36 });
+    const umbCanopyCream = new THREE.MeshStandardMaterial({ color: 0xe6e1d5, roughness: 0.85, side: THREE.DoubleSide });
+    const umbCanopyRed = new THREE.MeshStandardMaterial({ color: 0xa61c1c, roughness: 0.82, side: THREE.DoubleSide });
+    const umbPoleGeo = new THREE.CylinderGeometry(0.045, 0.055, 2.55, 8);
+    const umbTopGeo = new THREE.ConeGeometry(1.75, 0.56, 8);
+    for (let ui = 0; ui < 6; ui++) {
+        const uz = -86.0 + ui * 18.0;
+        if (uz > -44.0 && uz < 10.0) continue; // keep VIP lounge front glass clear
+        const uPole = new THREE.Mesh(umbPoleGeo, umbPoleMat);
+        uPole.position.set(21.4, 6.72, uz);
+        const uTop = new THREE.Mesh(umbTopGeo, ui % 2 === 0 ? umbCanopyCream : umbCanopyRed);
+        uTop.position.set(21.4, 8.05, uz);
+        garagesGroup.add(uPole, uTop);
+    }
+
+    // Architectural concrete louver stripes wrapping south/north pit garage end walls
+    for (const endZ of [-112.08, 28.08]) {
+        const endTrim = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.34, 0.24), pitFasciaSilverMat);
+        endTrim.position.set(23.5, 5.42, endZ);
+        const endStripe = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.18, 0.26), pitFasciaRedMat);
+        endStripe.position.set(23.5, 5.06, endZ);
+        const endBayDoor = new THREE.Mesh(new THREE.BoxGeometry(3.8, 3.2, 0.16), new THREE.MeshStandardMaterial({ color: 0x262d38, roughness: 0.60, metalness: 0.38 }));
+        endBayDoor.position.set(23.8, 1.6, endZ);
+        garagesGroup.add(endTrim, endStripe, endBayDoor);
+    }
+
     const radarDishPivot = new THREE.Group();
     radarDishPivot.name = 'raceControlRadar';
     radarDishPivot.position.set(25.2, 10.2, -18.0);
@@ -4569,7 +4675,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     const radarBar = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.36, 0.28), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.6, roughness: 0.35 }));
     radarBar.position.set(0, 1.65, 0);
     radarDishPivot.add(radarMast, radarBar);
-    garagesGroup.add(garageFloor, garageRearWall, garageUpperDeck, vipLounge, vipGlassFront, vipRoofLip, louverInst, vipBalconyRail, radarDishPivot);
+    garagesGroup.add(garageFloor, garageRearWall, garageUpperDeck, vipLounge, vipGlassFront, vipRoofLip, louverInst, upperFasciaTrim, upperFasciaRed, upperDeckTicker, vipBalconyRail, vipBalconyGlass, balcPostInst, hvacInst, radarDishPivot);
 
     // 80 VIP Paddock Rooftop Crowd along Pit-Garage Observation Terrace (X: 18.65..21.25, Z: -92..+16, y=5.475m)
     for (let vi = 0; vi < 80; vi++) {
