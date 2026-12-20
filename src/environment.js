@@ -4687,7 +4687,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
         // Hide road & flat overlays + sub-pixel grass/wildflower/particle noise to prevent feedback & slash reflection tris
         _reflHiddenList.length = 0;
-        for (const obj of [trackMesh, pitMesh, trackLineMesh, pitLineMesh, pitBoxBarsInst, fiaApronMesh, dynSkidInst]) {
+        for (const obj of [trackMesh, pitMesh, trackLineMesh, pitLineMesh, pitBoxBarsInst, fiaApronMesh, dynSkidInst, floodPoolInst]) {
             if (obj && obj.visible) {
                 obj.visible = false;
                 _reflHiddenList.push(obj);
@@ -4700,7 +4700,6 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         const prevShadowAuto = renderer.shadowMap ? renderer.shadowMap.autoUpdate : false;
         if (renderer.shadowMap) renderer.shadowMap.autoUpdate = false;
         renderer.setRenderTarget(rt);
-        renderer.clear();
         renderer.render(scene, _reflCam);
         renderer.setRenderTarget(prevRT);
         if (renderer.shadowMap) renderer.shadowMap.autoUpdate = prevShadowAuto;

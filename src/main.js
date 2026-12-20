@@ -165,6 +165,9 @@ export async function init() {
     let cubeLastBakeZ = 1e9;
     let cubeLastBakeYaw = 1e9;
     let cubeDirtyFaces = true;
+    let cubeSkippedStreak = 0;
+    let planarSkippedStreak = 0;
+    let planarHasRunOnce = false;
 
     function ensureCubeReflectionProbe(enabled) {
         if (!enabled) {
@@ -1421,12 +1424,15 @@ export async function init() {
         }
         hud.update(physics.state, _hudSimState, aiRacers.racers);
 
-        // 7B. Shadow Map Update Cadence Throttling (20Hz / 30Hz saves 50-67% shadow GPU cost!)
+        // 7B. Shadow Map Update Cadence Throttling + Frame-Budget Staggering
+        // Prevents Shadow Pass, CubeCamera PMREM bake, and Planar Road Reflection from stacking onto one spike frame!
+        let heavyPassUsedThisFrame = false;
         if (activeSettings && activeSettings.shadows && activeSettings.shadowRateHz < 60) {
             shadowUpdateTimer += rawDt;
             if (shadowUpdateTimer >= (1.0 / activeSettings.shadowRateHz)) {
                 shadowUpdateTimer = 0.0;
                 renderer.shadowMap.needsUpdate = true;
+                heavyPassUsedThisFrame = true;
             }
         }
 
@@ -1443,52 +1449,66 @@ export async function init() {
             cubeReflectTimer += rawDt;
 
             const faceCam = cubeCamera.children[cubeFaceCursor];
+            const cubeAllowNow = !heavyPassUsedThisFrame || cubeLastBakeX > 1e8 || cubeSkippedStreak >= 3;
             if (wantsRefresh && faceCam && (cubeDirtyFaces || cubeReflectTimer >= 0.065)) {
-                cubeReflectTimer = 0.0;
-                cubeDirtyFaces = true;
-                if (cubeCamera.coordinateSystem !== renderer.coordinateSystem) {
-                    cubeCamera.coordinateSystem = renderer.coordinateSystem;
-                    cubeCamera.updateCoordinateSystem();
-                }
-                const prevVis = carEntity.carRoot.visible;
-                const prevAutoSh = renderer.shadowMap.autoUpdate;
-                const prevRT = renderer.getRenderTarget();
-                const prevFace = renderer.getActiveCubeFace();
-                const prevMip = renderer.getActiveMipmapLevel();
-                const prevXr = renderer.xr.enabled;
-                const planarU = shaderSystem?.getUniforms?.()?.uPlanarReflActive;
-                const prevPlanarActive = planarU ? planarU.value : 0.0;
+                if (!cubeAllowNow) {
+                    cubeSkippedStreak += 1;
+                } else {
+                    cubeSkippedStreak = 0;
+                    heavyPassUsedThisFrame = true;
+                    cubeReflectTimer = 0.0;
+                    cubeDirtyFaces = true;
+                    if (cubeCamera.coordinateSystem !== renderer.coordinateSystem) {
+                        cubeCamera.coordinateSystem = renderer.coordinateSystem;
+                        cubeCamera.updateCoordinateSystem();
+                    }
+                    const prevVis = carEntity.carRoot.visible;
+                    const prevAutoSh = renderer.shadowMap.autoUpdate;
+                    const prevRT = renderer.getRenderTarget();
+                    const prevFace = renderer.getActiveCubeFace();
+                    const prevMip = renderer.getActiveMipmapLevel();
+                    const prevXr = renderer.xr.enabled;
+                    const planarU = shaderSystem?.getUniforms?.()?.uPlanarReflActive;
+                    const prevPlanarActive = planarU ? planarU.value : 0.0;
 
-                carEntity.carRoot.visible = false;
-                renderer.shadowMap.autoUpdate = false;
-                renderer.xr.enabled = false;
-                if (planarU) planarU.value = 0.0;
-                if (env && typeof env.setReflectionMicroCull === 'function') env.setReflectionMicroCull(true);
-                cubeCamera.updateMatrixWorld(true);
-                const isLastFace = (cubeFaceCursor === 5);
-                cubeRenderTarget.texture.generateMipmaps = isLastFace;
-                renderer.setRenderTarget(cubeRenderTarget, cubeFaceCursor);
-                renderer.render(scene, faceCam);
-                renderer.setRenderTarget(prevRT, prevFace, prevMip);
-                renderer.xr.enabled = prevXr;
-                if (isLastFace) {
-                    cubeDirtyFaces = false;
-                    cubeLastBakeX = cp.x;
-                    cubeLastBakeZ = cp.z;
-                    cubeLastBakeYaw = cYaw;
-                    cubeRenderTarget.texture.needsPMREMUpdate = true;
+                    carEntity.carRoot.visible = false;
+                    renderer.shadowMap.autoUpdate = false;
+                    renderer.xr.enabled = false;
+                    if (planarU) planarU.value = 0.0;
+                    if (env && typeof env.setReflectionMicroCull === 'function') env.setReflectionMicroCull(true);
+                    cubeCamera.updateMatrixWorld(true);
+                    const isLastFace = (cubeFaceCursor === 5);
+                    cubeRenderTarget.texture.generateMipmaps = isLastFace;
+                    renderer.setRenderTarget(cubeRenderTarget, cubeFaceCursor);
+                    renderer.render(scene, faceCam);
+                    renderer.setRenderTarget(prevRT, prevFace, prevMip);
+                    renderer.xr.enabled = prevXr;
+                    if (isLastFace) {
+                        cubeDirtyFaces = false;
+                        cubeLastBakeX = cp.x;
+                        cubeLastBakeZ = cp.z;
+                        cubeLastBakeYaw = cYaw;
+                        cubeRenderTarget.texture.needsPMREMUpdate = true;
+                    }
+                    if (env && typeof env.setReflectionMicroCull === 'function') env.setReflectionMicroCull(false);
+                    if (planarU) planarU.value = prevPlanarActive;
+                    renderer.shadowMap.autoUpdate = prevAutoSh;
+                    carEntity.carRoot.visible = prevVis;
+                    cubeFaceCursor = (cubeFaceCursor + 1) % 6;
                 }
-                if (env && typeof env.setReflectionMicroCull === 'function') env.setReflectionMicroCull(false);
-                if (planarU) planarU.value = prevPlanarActive;
-                renderer.shadowMap.autoUpdate = prevAutoSh;
-                carEntity.carRoot.visible = prevVis;
-                cubeFaceCursor = (cubeFaceCursor + 1) % 6;
             }
         }
 
-        // 7D. Real-Time Half-Res Planar Road Reflection Pass (active in GOD / custom Planar Reflections)
+        // 7D. Real-Time Half-Res Planar Road Reflection Pass (staggered away from shadow/CubeCamera spikes)
         if (activeSettings && activeSettings.roadReflections && env && typeof env.renderPlanarReflection === 'function') {
-            env.renderPlanarReflection(camera);
+            if (!heavyPassUsedThisFrame || !planarHasRunOnce || planarSkippedStreak >= 2) {
+                planarSkippedStreak = 0;
+                if (env.renderPlanarReflection(camera)) {
+                    planarHasRunOnce = true;
+                }
+            } else {
+                planarSkippedStreak += 1;
+            }
         }
 
         // 8. Post-Processing Render
