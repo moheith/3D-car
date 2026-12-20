@@ -44,7 +44,6 @@ import {
     createBrakingBoardTexture,
     createGantryBannerTexture,
     createPitSignTexture,
-    createRadialHaloTexture,
     createSponsorBoardTexture,
     createFiaApronTexture,
     createScoringPylonTexture,
@@ -1433,9 +1432,9 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     // 5. FLOODLIGHT TOWERS & TRACKSIDE BRAKING DISTANCE BOARDS (200/150/100/50m)
     // ------------------------------------------------------------------------
     const floodPositions = [];
-    for (let i = 0; i < N; i += 66) {
+    for (let i = 0; i < N; i += 33) {
         const s = TRACK_SAMPLES[i];
-        const sideSign = (i % 132 === 0) ? -1 : 1;
+        const sideSign = (i % 66 === 0) ? -1 : 1;
         const dOff = sideSign * (CIRCUIT_CONSTANTS.BARRIER_OFFSET + 3.4);
         const fx = s.position.x + s.binormal.x * dOff;
         const fz = s.position.z + s.binormal.z * dOff;
@@ -1452,62 +1451,141 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     }
 
     const floodHeadMat = new THREE.MeshStandardMaterial({
-        color: 0xe2e8f0,
-        emissive: 0xfff3d6,
+        color: 0xf1f5ff,
+        emissive: 0xeef5ff,
         emissiveIntensity: 0.0,
-        roughness: 0.25
+        roughness: 0.18
     });
-    const floodHaloTex = createRadialHaloTexture(maxAniso);
-    const floodHaloMat = new THREE.SpriteMaterial({
-        map: floodHaloTex,
-        color: 0xffefc9,
+    // Single InstancedMesh camera-facing corona halo (1 draw call for all 50+ poles instead of 50 Sprite calls!)
+    const floodHaloMat = new THREE.ShaderMaterial({
+        uniforms: {
+            uOpacity: { value: 0.0 },
+            uColor: { value: new THREE.Color(0xeaf3ff) }
+        },
+        vertexShader: /* glsl */`
+            varying vec2 vUv;
+            void main() {
+                vUv = uv;
+                vec4 worldCenter = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+                vec4 mvCenter = viewMatrix * worldCenter;
+                vec2 sc = vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz));
+                mvCenter.xy += position.xy * sc;
+                gl_Position = projectionMatrix * mvCenter;
+            }
+        `,
+        fragmentShader: /* glsl */`
+            uniform float uOpacity;
+            uniform vec3 uColor;
+            varying vec2 vUv;
+            void main() {
+                vec2 p = vUv - vec2(0.5);
+                float d2 = dot(p, p) * 4.0;
+                if (d2 >= 1.0) discard;
+                float core = exp(-d2 * 10.5) * 0.72;
+                float corona = exp(-d2 * 2.6) * 0.28 * (1.0 - d2);
+                float a = uOpacity * (core + corona);
+                if (a < 0.002) discard;
+                gl_FragColor = vec4(uColor * a, a);
+            }
+        `,
         transparent: true,
-        opacity: 0.0,
         blending: THREE.AdditiveBlending,
         depthWrite: false
     });
-    const floodPoolMat = new THREE.MeshBasicMaterial({
-        map: floodHaloTex,
-        color: 0xffe8b8,
+    // Custom wet-aware elliptical road light-pool shader (shimmering rain pools under every pole!)
+    const floodPoolMat = new THREE.ShaderMaterial({
+        uniforms: {
+            uOpacity: { value: 0.0 },
+            uWetness: { value: 0.0 },
+            uTime: { value: 0.0 },
+            uColor: { value: new THREE.Color(0xeaf3ff) }
+        },
+        vertexShader: /* glsl */`
+            varying vec2 vUv;
+            varying vec3 vPoolWPos;
+            void main() {
+                vUv = uv;
+                vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+                vPoolWPos = wp.xyz;
+                gl_Position = projectionMatrix * viewMatrix * wp;
+            }
+        `,
+        fragmentShader: /* glsl */`
+            uniform float uOpacity;
+            uniform float uWetness;
+            uniform float uTime;
+            uniform vec3 uColor;
+            varying vec2 vUv;
+            varying vec3 vPoolWPos;
+            void main() {
+                vec2 p = (vUv - vec2(0.5)) * 2.0;
+                float d2 = dot(p, p);
+                if (d2 >= 1.0) discard;
+                float falloff = pow(1.0 - d2, 2.2) / (0.28 + d2 * 1.45);
+                // Wet asphalt micro-sparkle streaks during rain/damp night
+                float micro = sin(vPoolWPos.x * 2.7 + vPoolWPos.z * 1.9) * cos(vPoolWPos.z * 3.1 - uTime * 0.5);
+                float wetSparkle = 1.0 + clamp(uWetness, 0.0, 1.0) * (0.18 + 0.14 * micro);
+                float a = clamp(uOpacity * falloff * wetSparkle, 0.0, 0.85);
+                if (a < 0.002) discard;
+                gl_FragColor = vec4(uColor * a, a);
+            }
+        `,
         transparent: true,
-        opacity: 0.0,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -3
     });
-    const floodHaloSprites = [];
+    let floodHaloInst = null;
+    let floodPoolInst = null;
     let floodVolumetricInst = null;
     const floodVolumetricMat = new THREE.ShaderMaterial({
-        uniforms: { uOpacity: { value: 0.0 } },
-        vertexShader: `
+        uniforms: {
+            uOpacity: { value: 0.0 },
+            uTime: { value: 0.0 },
+            uWetness: { value: 0.0 },
+            uColor: { value: new THREE.Color(0xe6f0ff) }
+        },
+        vertexShader: /* glsl */`
             varying vec2 vUv;
             varying vec3 vN;
             varying vec3 vV;
+            varying vec3 vWPos;
             void main() {
                 vUv = uv;
-                vec4 mv = modelViewMatrix * vec4(position, 1.0);
+                vec4 wp = vec4(position, 1.0);
                 #ifdef USE_INSTANCING
-                    mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+                    wp = modelMatrix * instanceMatrix * wp;
                     vN = normalize(normalMatrix * mat3(instanceMatrix) * normal);
                 #else
+                    wp = modelMatrix * wp;
                     vN = normalize(normalMatrix * normal);
                 #endif
+                vWPos = wp.xyz;
+                vec4 mv = viewMatrix * wp;
                 vV = normalize(-mv.xyz);
                 gl_Position = projectionMatrix * mv;
             }
         `,
-        fragmentShader: `
+        fragmentShader: /* glsl */`
             uniform float uOpacity;
+            uniform float uTime;
+            uniform float uWetness;
+            uniform vec3 uColor;
             varying vec2 vUv;
             varying vec3 vN;
             varying vec3 vV;
+            varying vec3 vWPos;
             void main() {
-                float rim = pow(abs(dot(normalize(vN), normalize(vV))), 2.2);
-                float vert = smoothstep(0.0, 0.55, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
-                float a = uOpacity * rim * vert;
+                float ndv = abs(dot(normalize(vN), normalize(vV)));
+                float rimSoft = pow(ndv, 1.85);
+                float coreLobe = pow(ndv, 4.2) * 0.65;
+                float vert = smoothstep(0.0, 0.52, vUv.y) * smoothstep(1.0, 0.76, vUv.y);
+                // Subtle drifting atmospheric rain-mist modulation (zero CPU cost)
+                float mist = 0.88 + 0.12 * sin(vWPos.y * 0.65 - uTime * (0.4 + uWetness * 1.4) + vWPos.x * 0.18);
+                float a = uOpacity * (rimSoft * 0.65 + coreLobe) * vert * mist;
                 if (a < 0.002) discard;
-                gl_FragColor = vec4(vec3(1.0, 0.91, 0.74) * a, a);
+                gl_FragColor = vec4(uColor * a, a);
             }
         `,
         transparent: true,
@@ -1524,9 +1602,10 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         const armGeoF = new THREE.BoxGeometry(2.1, 0.22, 0.26);
         const headGeo = new THREE.BoxGeometry(0.58, 0.78, 2.65);
         const lensGeoF = new THREE.PlaneGeometry(0.32, 0.28);
-        const poolGeo = new THREE.PlaneGeometry(16.0, 16.0);
+        const haloQuadGeo = new THREE.PlaneGeometry(1.0, 1.0);
+        const poolGeo = new THREE.PlaneGeometry(19.0, 26.0);
         poolGeo.rotateX(-Math.PI / 2);
-        const coneGeoF = new THREE.ConeGeometry(5.6, 13.5, 16, 1, true);
+        const coneGeoF = new THREE.ConeGeometry(4.9, 13.8, 12, 1, true);
 
         const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, floodPositions.length);
         mastInst.name = 'floodlightMasts';
@@ -1537,8 +1616,13 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         headInst.name = 'floodlightHeads';
         const lensInstF = new THREE.InstancedMesh(lensGeoF, floodHeadMat, floodPositions.length * 6);
         lensInstF.name = 'floodlightLenses';
-        const poolInst = new THREE.InstancedMesh(poolGeo, floodPoolMat, floodPositions.length);
-        poolInst.name = 'floodlightGroundPools';
+        floodHaloInst = new THREE.InstancedMesh(haloQuadGeo, floodHaloMat, floodPositions.length);
+        floodHaloInst.name = 'floodlightHalosInstanced';
+        floodHaloInst.frustumCulled = false;
+        floodHaloInst.visible = false;
+        floodPoolInst = new THREE.InstancedMesh(poolGeo, floodPoolMat, floodPositions.length);
+        floodPoolInst.name = 'floodlightGroundPools';
+        floodPoolInst.visible = false;
         floodVolumetricInst = new THREE.InstancedMesh(coneGeoF, floodVolumetricMat, floodPositions.length);
         floodVolumetricInst.name = 'floodlightVolumetricCones';
         floodVolumetricInst.visible = false;
@@ -1548,6 +1632,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         const localTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.58);
         const faceIn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI * 0.5);
         const coneTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.34);
+        const poolQuat = new THREE.Quaternion();
         let lensCursor = 0;
         for (let i = 0; i < floodPositions.length; i++) {
             const fp = floodPositions[i];
@@ -1589,42 +1674,45 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                 }
             }
 
-            // Crisp subtle luminaire halo sprite (no giant fuzzy lollipop orbs!)
-            const haloSprite = new THREE.Sprite(floodHaloMat);
-            haloSprite.name = `floodlightHalo_${i}`;
-            haloSprite.position.set(hx + inVec.x * 0.25, hy, hz + inVec.z * 0.25);
-            haloSprite.scale.set(3.6, 3.6, 1.0);
-            haloSprite.visible = false;
-            envGroup.add(haloSprite);
-            floodHaloSprites.push(haloSprite);
+            // Crisp instanced luminaire halo billboard (1 draw call for entire circuit!)
+            _dummyPos.set(hx + inVec.x * 0.28, hy, hz + inVec.z * 0.28);
+            _dummyScale.set(4.6, 4.6, 1.0);
+            _dummyQuat.identity();
+            _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+            floodHaloInst.setMatrixAt(i, _dummyMat);
+            _dummyScale.set(1, 1, 1);
 
-            // Soft Fresnel volumetric shaft pointing gently inward onto the circuit
-            _dummyPos.set(hx + inVec.x * 2.2, hy - 5.9, hz + inVec.z * 2.2);
+            // Restore pole inward facing quaternion for volumetric beam & elliptical road pool
+            _dummyQuat.setFromUnitVectors(new THREE.Vector3(1, 0, 0), inVec);
+
+            // Soft dual-lobe Fresnel mist shaft pointing cleanly inward onto the circuit
+            _dummyPos.set(hx + inVec.x * 2.4, hy - 6.0, hz + inVec.z * 2.4);
             _dummyMat.compose(_dummyPos, _dummyQuat.clone().multiply(coneTilt), _dummyScale);
             floodVolumetricInst.setMatrixAt(i, _dummyMat);
 
-            // Soft ground light-pool decal projected onto track apron
-            const px = fp.x + inVec.x * 7.2;
-            const pz = fp.z + inVec.z * 7.2;
-            _dummyPos.set(px, getTerrainHeight(px, pz) + 0.015, pz);
-            _dummyQuat.identity();
-            _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-            poolInst.setMatrixAt(i, _dummyMat);
+            // Elongated wet-aware road light-pool aligned parallel to the racing line
+            const px = fp.x + inVec.x * 7.8;
+            const pz = fp.z + inVec.z * 7.8;
+            poolQuat.setFromUnitVectors(new THREE.Vector3(1, 0, 0), inVec);
+            _dummyPos.set(px, getTerrainHeight(px, pz) + 0.018, pz);
+            _dummyMat.compose(_dummyPos, poolQuat, _dummyScale);
+            floodPoolInst.setMatrixAt(i, _dummyMat);
         }
         plinthInstF.instanceMatrix.needsUpdate = true;
         armInstF.instanceMatrix.needsUpdate = true;
         mastInst.instanceMatrix.needsUpdate = true;
         headInst.instanceMatrix.needsUpdate = true;
         lensInstF.instanceMatrix.needsUpdate = true;
-        poolInst.instanceMatrix.needsUpdate = true;
+        floodHaloInst.instanceMatrix.needsUpdate = true;
+        floodPoolInst.instanceMatrix.needsUpdate = true;
         floodVolumetricInst.instanceMatrix.needsUpdate = true;
-        envGroup.add(plinthInstF, armInstF, mastInst, headInst, lensInstF, poolInst, floodVolumetricInst);
+        envGroup.add(plinthInstF, armInstF, mastInst, headInst, lensInstF, floodHaloInst, floodPoolInst, floodVolumetricInst);
     }
 
-    // Dynamic Pit/Gantry local PointLights activated in Night/Sunset/Rain (2 strategic lights for >= 57 Night FPS)
+    // Dynamic Gantry (5500K cool LED) & Pit Lane (3000K warm amber) strategic PointLights (constant count = 2!)
     const trackAccentLights = [];
-    for (const [lx, ly, lz, lRange] of [[0, 8.2, 0, 52], [15.5, 6.2, -48, 70]]) {
-        const ptLight = new THREE.PointLight(0xffeed4, 0, lRange, 1.7);
+    for (const [lx, ly, lz, lRange, lColor] of [[0, 8.8, 0, 92, 0xebf3ff], [15.5, 6.2, -48, 82, 0xffba66]]) {
+        const ptLight = new THREE.PointLight(lColor, 0, lRange, 1.55);
         ptLight.position.set(lx, ly, lz);
         envGroup.add(ptLight);
         trackAccentLights.push(ptLight);
@@ -4132,11 +4220,12 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                 skyUniforms.cloudDensity.value = 0.90;
                 skyUniforms.showSunDisc.value = 0;
             } else if (key === 'sunset') {
-                skyUniforms.turbidity.value = 8.0;
-                skyUniforms.rayleigh.value = 2.6;
-                skyUniforms.mieCoefficient.value = 0.008;
-                skyUniforms.cloudCoverage.value = 0.35;
-                skyUniforms.cloudDensity.value = 0.45;
+                skyUniforms.turbidity.value = 10.5;
+                skyUniforms.rayleigh.value = 3.4;
+                skyUniforms.mieCoefficient.value = 0.015;
+                if (skyUniforms.mieDirectionalG) skyUniforms.mieDirectionalG.value = 0.88;
+                skyUniforms.cloudCoverage.value = 0.38;
+                skyUniforms.cloudDensity.value = 0.50;
                 skyUniforms.showSunDisc.value = 1;
             } else {
                 skyUniforms.turbidity.value = 2.2;
@@ -4148,18 +4237,28 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             }
         }
 
-        // Trackside floodlights, pit garage lighting, VIP glass, timing perches & volumetric cones toggle
+        // Trackside FIA Grade-1 5600K LED floodlights, warm 3000K pit lane contrast, wet road pools & mist shafts
         const lightsOn = Boolean(preset.trackLightsOn);
-        floodHeadMat.emissiveIntensity = lightsOn ? (key === 'night' ? 4.8 : 2.2) : 0.0;
-        floodHaloMat.opacity = lightsOn ? (key === 'night' ? 0.34 : 0.14) : 0.0;
-        floodPoolMat.opacity = lightsOn ? (key === 'night' ? 0.18 : 0.05) : 0.0;
-        for (let i = 0; i < floodHaloSprites.length; i++) {
-            floodHaloSprites[i].visible = lightsOn;
+        const ledColorHex = key === 'sunset' ? 0xffdfa8 : 0xebf3ff;
+        floodHeadMat.emissive.setHex(ledColorHex);
+        floodHeadMat.emissiveIntensity = lightsOn ? (key === 'night' ? 5.8 : (key === 'rain' ? 4.8 : 2.6)) : 0.0;
+        floodHaloMat.uniforms.uColor.value.setHex(ledColorHex);
+        floodHaloMat.uniforms.uOpacity.value = lightsOn ? (key === 'night' ? 0.52 : (key === 'rain' ? 0.48 : 0.22)) : 0.0;
+        if (floodHaloInst) {
+            floodHaloInst.visible = lightsOn;
+        }
+        floodPoolMat.uniforms.uColor.value.setHex(ledColorHex);
+        floodPoolMat.uniforms.uWetness.value = preset.wetness;
+        floodPoolMat.uniforms.uOpacity.value = lightsOn ? (key === 'night' ? 0.42 : (key === 'rain' ? 0.46 : 0.14)) : 0.0;
+        if (floodPoolInst) {
+            floodPoolInst.visible = lightsOn;
         }
         if (floodVolumetricInst) {
-            const showVol = lightsOn && !ecoModeActive && (key === 'night' || key === 'rain');
+            const showVol = lightsOn && !ecoModeActive && (key === 'night' || key === 'rain' || key === 'sunset');
             floodVolumetricInst.visible = showVol;
-            floodVolumetricMat.uniforms.uOpacity.value = key === 'night' ? 0.12 : 0.055;
+            floodVolumetricMat.uniforms.uColor.value.setHex(ledColorHex);
+            floodVolumetricMat.uniforms.uWetness.value = preset.wetness;
+            floodVolumetricMat.uniforms.uOpacity.value = key === 'night' ? 0.17 : (key === 'rain' ? 0.15 : 0.055);
         }
         bayLightMat.emissiveIntensity = lightsOn ? 3.2 : (key === 'sunset' ? 1.15 : 0.45);
         vipGlassMat.emissiveIntensity = key === 'night' ? 1.35 : (key === 'sunset' ? 0.85 : (key === 'rain' ? 0.72 : 0.28));
@@ -4169,8 +4268,12 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         pitScreenMat.emissiveIntensity = key === 'night' ? 1.15 : 0.68;
         blimpGondolaMat.emissiveIntensity = key === 'night' ? 1.85 : (key === 'sunset' ? 0.65 : 0.0);
 
-        for (const ptLight of trackAccentLights) {
-            ptLight.intensity = lightsOn ? (key === 'night' ? 32.0 : 12.0) : 0.0;
+        // Constant 2-light setup: [0] = gantry 5500K LED, [1] = pit lane warm 3000K amber
+        if (trackAccentLights[0]) {
+            trackAccentLights[0].intensity = lightsOn ? (key === 'night' ? 65.0 : (key === 'rain' ? 48.0 : 16.0)) : 0.0;
+        }
+        if (trackAccentLights[1]) {
+            trackAccentLights[1].intensity = lightsOn ? (key === 'night' ? 48.0 : (key === 'rain' ? 34.0 : 18.0)) : 0.0;
         }
         heliSpotConeMat.uniforms.uOpacity.value = (key === 'night' && !ecoModeActive) ? 0.18 : 0.0;
         heliSpotCone.visible = (key === 'night' && !ecoModeActive);
@@ -4422,7 +4525,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
         // Refresh weather-gated effects (volumetrics, flashes, splash rings) against eco/crowd changes
         if (floodVolumetricInst) {
-            floodVolumetricInst.visible = Boolean(currentWeatherPreset.trackLightsOn) && !ecoModeActive && (currentWeatherKey === 'night' || currentWeatherKey === 'rain');
+            floodVolumetricInst.visible = Boolean(currentWeatherPreset.trackLightsOn) && !ecoModeActive && (currentWeatherKey === 'night' || currentWeatherKey === 'rain' || currentWeatherKey === 'sunset');
         }
         nightCameraFlashes.visible = (currentWeatherKey === 'night' && !ecoModeActive && currentCrowdDensity > 0.15);
         heliSpotCone.visible = (currentWeatherKey === 'night' && !ecoModeActive);
@@ -4655,6 +4758,12 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
         if (sky.material && sky.material.uniforms && sky.material.uniforms.time) {
             sky.material.uniforms.time.value = elapsedTime;
+        }
+        if (floodVolumetricInst && floodVolumetricInst.visible) {
+            floodVolumetricMat.uniforms.uTime.value = elapsedTime;
+        }
+        if (floodPoolInst && floodPoolInst.visible) {
+            floodPoolMat.uniforms.uTime.value = elapsedTime;
         }
         if (typeof hooks.updateWeatherShaderUniforms === 'function') {
             hooks.updateWeatherShaderUniforms(currentWeatherPreset.wetness, elapsedTime, null, currentWeatherKey);
