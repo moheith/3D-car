@@ -1712,11 +1712,16 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         setCachedText(els.curLap, 'curLap', formatLapTime(finiteOr(mergedState.lapTimeMs, 0)));
         setCachedText(els.bestLap, 'bestLap', formatLapTime(mergedState.bestLapMs));
         setCachedText(els.lastLap, 'lastLap', formatLapTime(mergedState.lastLapMs));
-        if (els.posMain && mergedState.positionRank) {
-            setCachedText(els.posMain, 'posMain', `P${finiteOr(mergedState.positionRank, 5)}`);
+        const pRow = lastStandingRows && lastStandingRows.length > 0
+            ? lastStandingRows.find((r) => r.isPlayer)
+            : null;
+        if (els.posMain) {
+            const rank = pRow ? pRow.position : mergedState.positionRank;
+            if (rank) setCachedText(els.posMain, 'posMain', `P${finiteOr(rank, 1)}`);
         }
-        if (els.posTotal && mergedState.totalRacers) {
-            setCachedText(els.posTotal, 'posTot', `/${finiteOr(mergedState.totalRacers, 5)}`);
+        if (els.posTotal) {
+            const total = pRow ? lastStandingRows.length : mergedState.totalRacers;
+            if (total) setCachedText(els.posTotal, 'posTot', `/${finiteOr(total, 1)}`);
         }
 
         // Countdown Light HUD
