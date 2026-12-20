@@ -18,7 +18,7 @@ import {
     SIM_EVENTS,
     SimBus
 } from './contracts.js';
-import { clamp, expAlpha } from './core/math.js';
+import { clamp, expAlpha, wrapAngle } from './core/math.js';
 import {
     QUALITY_CYCLE,
     TIER_ORDER,
