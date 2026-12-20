@@ -432,6 +432,9 @@ export async function init() {
         }
 
         const hideHead = mode === 'cockpit' && SimBus.getState().playerMode === 'driving';
+        if (carEntity && typeof carEntity.setCockpitView === 'function') {
+            carEntity.setCockpitView(hideHead);
+        }
         charSys.updateSeatedDriverIK(0.0, physics.state.steerAngle, hideHead, physics.state.latG, physics.state.throttle);
     }
 
@@ -663,6 +666,9 @@ export async function init() {
         SimBus.setState({ playerMode: 'driving' });
         physics.state.handbrake = 0.0;
         charSys.syncSeatedToCar(carEntity.carChassis);
+        if (carEntity && typeof carEntity.setCockpitView === 'function') {
+            carEntity.setCockpitView(cameraMode === 'cockpit');
+        }
         hud.setPlayerModeUI('driving');
         cameraSnapPending = true;
         return true;
@@ -679,6 +685,9 @@ export async function init() {
         physics.state.yawRate = 0;
         physics.state.speed = 0;
         physics.state.speedKmh = 0;
+        if (carEntity && typeof carEntity.setCockpitView === 'function') {
+            carEntity.setCockpitView(false);
+        }
         physics.state.throttle = 0;
         physics.state.brake = 0;
         physics.state.handbrake = 1.0;
@@ -1422,17 +1431,19 @@ export async function init() {
         }
 
         // 7C. Stall-Free Time-Sliced Real-Time Car Reflection CubeMap Probe (1 face/step, 256px HalfFloat!)
+        // Pauses idle re-bakes inside 1st-person cockpit (after initial dirty bake) to eliminate 150ms PMREM stutter spikes!
+        const inCockpitView = (cameraMode === 'cockpit' && busState.playerMode === 'driving');
         if (activeSettings && activeSettings.realtimeReflections && cubeCamera && cubeRenderTarget && carEntity && carEntity.carRoot) {
             const cp = carEntity.carRoot.position;
             const cYaw = carEntity.carRoot.rotation.y;
             cubeCamera.position.set(cp.x, cp.y + 0.88, cp.z);
             const movedDistSq = (cp.x - cubeLastBakeX) * (cp.x - cubeLastBakeX) + (cp.z - cubeLastBakeZ) * (cp.z - cubeLastBakeZ);
             const turned = Math.abs(wrapAngle(cYaw - cubeLastBakeYaw));
-            const wantsRefresh = cubeDirtyFaces || movedDistSq >= 16.0 || turned >= 0.20;
+            const wantsRefresh = cubeDirtyFaces || (!inCockpitView && (movedDistSq >= 25.0 || turned >= 0.25));
             cubeReflectTimer += rawDt;
 
             const faceCam = cubeCamera.children[cubeFaceCursor];
-            if (wantsRefresh && faceCam && (cubeDirtyFaces || cubeReflectTimer >= 0.045)) {
+            if (wantsRefresh && faceCam && (cubeDirtyFaces || cubeReflectTimer >= 0.065)) {
                 cubeReflectTimer = 0.0;
                 cubeDirtyFaces = true;
                 if (cubeCamera.coordinateSystem !== renderer.coordinateSystem) {

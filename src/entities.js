@@ -1656,12 +1656,51 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         }
         const curGear = physicsState && typeof physicsState.gear === 'number' ? physicsState.gear : 1;
         clusterRedrawTimer += safeDt;
-        if (clusterRedrawTimer >= clusterRedrawInterval || curGear !== lastClusterGear || activeMode !== lastClusterMode) {
+        const roundedRpm = Math.round(rpm / 35);
+        const roundedSpd = Math.round(speedKmh);
+        const lapMsBucket = simState && typeof simState.lapTimeMs === 'number' ? Math.floor(simState.lapTimeMs / 100) : 0;
+        const clusterSig = `${curGear}|${activeMode}|${roundedSpd}|${roundedRpm}|${lapMsBucket}|${isSliding ? 1 : 0}`;
+        const mustRedraw = (curGear !== lastClusterGear || activeMode !== lastClusterMode);
+        // Skip redundant 1024x512 Canvas2D GPU uploads when stationary or unchanged (major 1st-person frame-pacing win!)
+        if (mustRedraw || (clusterRedrawTimer >= clusterRedrawInterval && clusterSig !== lastClusterSig)) {
             clusterRedrawTimer = 0.0;
             lastClusterGear = curGear;
             lastClusterMode = activeMode;
+            lastClusterSig = clusterSig;
             renderCockpitCluster(physicsState, isSliding, simState);
         }
+    }
+
+    let cockpitViewActive = false;
+    let activeCinemaOn = false;
+    let lastClusterSig = '';
+
+    function applyReflectiveMaterialTuning() {
+        if (matCarPaint) {
+            matCarPaint.envMapIntensity = activeCinemaOn ? 1.72 : 1.44;
+            if ('clearcoatRoughness' in matCarPaint) {
+                matCarPaint.clearcoatRoughness = activeCinemaOn ? 0.012 : 0.016;
+            }
+        }
+        if (matGlass) {
+            matGlass.envMapIntensity = cockpitViewActive ? 0.36 : (activeCinemaOn ? 1.42 : 1.15);
+            matGlass.opacity = cockpitViewActive ? 0.14 : 0.34;
+            if (matGlass.userData && matGlass.userData.uCockpitView) {
+                matGlass.userData.uCockpitView.value = cockpitViewActive ? 1.0 : 0.0;
+            }
+        }
+        if (matRim) matRim.envMapIntensity = activeCinemaOn ? 1.52 : 1.25;
+        if (matChrome) {
+            matChrome.envMapIntensity = cockpitViewActive ? 0.82 : (activeCinemaOn ? 1.48 : 1.22);
+            matChrome.roughness = cockpitViewActive ? 0.16 : 0.07;
+        }
+    }
+
+    function setCockpitView(active) {
+        const next = Boolean(active);
+        if (cockpitViewActive === next) return;
+        cockpitViewActive = next;
+        applyReflectiveMaterialTuning();
     }
 
     function setReflectionMap(envTex, cinemaOn = false) {
@@ -1675,28 +1714,16 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
                 m.needsUpdate = true;
             }
         }
-        if (matCarPaint) {
-            matCarPaint.envMapIntensity = cinemaOn ? 1.85 : 1.48;
-            if ('clearcoatRoughness' in matCarPaint) {
-                matCarPaint.clearcoatRoughness = cinemaOn ? 0.010 : 0.014;
-            }
-        }
-        if (matGlass) matGlass.envMapIntensity = cinemaOn ? 1.65 : 1.20;
-        if (matRim) matRim.envMapIntensity = cinemaOn ? 1.60 : 1.25;
-        if (matChrome) matChrome.envMapIntensity = cinemaOn ? 1.70 : 1.30;
+        activeCinemaOn = Boolean(cinemaOn);
+        applyReflectiveMaterialTuning();
     }
 
     function setQuality(preset) {
         if (!preset || typeof preset !== 'object') return;
         const hz = (typeof preset.cockpitHudHz === 'number') ? preset.cockpitHudHz : 30;
         clusterRedrawInterval = hz <= 0 ? Infinity : (1.0 / clamp(hz, 5, 60));
-        if (matCarPaint) {
-            const cinema = Boolean(preset.cinemaGrade);
-            matCarPaint.envMapIntensity = cinema ? 1.85 : 1.48;
-            if ('clearcoatRoughness' in matCarPaint) {
-                matCarPaint.clearcoatRoughness = cinema ? 0.010 : 0.014;
-            }
-        }
+        activeCinemaOn = Boolean(preset.cinemaGrade);
+        applyReflectiveMaterialTuning();
     }
 
     return {
@@ -1708,6 +1735,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         setCarColor,
         setHeadlightsOn,
         setReflectionMap,
+        setCockpitView,
         setQuality,
         updateVisuals,
         getWheelWorldPositions,
