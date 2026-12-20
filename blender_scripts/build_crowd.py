@@ -25,7 +25,7 @@ from mathutils import Vector, Matrix, Euler
 ROOT_DIR = r"c:\Users\adith\OneDrive\Desktop\mayur\3D works\Car"
 SRC_CHAR_GLB = os.path.join(ROOT_DIR, "Character_Human.glb")
 OUT_GLB = os.path.join(ROOT_DIR, "crowd_personas.glb")
-PREVIEW_DIR = r"C:\Users\adith\.gemini\antigravity\brain\aafb9e44-5e31-4279-9d39-285ada2cd97e\scratch\wave14"
+PREVIEW_DIR = r"C:\Users\adith\.gemini\antigravity\brain\5f507e82-6982-47ab-b104-7a11ef51e78f\scratch\wave22_m4"
 PREVIEW_PNG = os.path.join(PREVIEW_DIR, "crowd_blender_preview.png")
 
 ATLAS_SIZE = 512
@@ -313,33 +313,36 @@ def build_crowd_atlas_image():
     ph_block[12:18, 12:36, :3] = [0.95, 0.22, 0.18]
     _fill_padded_box(atlas, 448, 320, 512, 384, 5, ph_block, 0.0)
 
-    # 8. OUTFIT_TOP (Alpha=255) - tailored neutral bright jacket/tee fabric with collar & center zipper fold
+    # 8. OUTFIT_TOP (Alpha=255) - tailored team jacket/hoodie fabric (clean subtle vertical zip, weave & vertical shading, no limb bands!)
     tu = np.linspace(0.0, 1.0, 240, dtype=np.float32)[None, :]
     tv = np.linspace(0.0, 1.0, 240, dtype=np.float32)[:, None]
-    zip_fold = np.exp(-((tu - 0.50) ** 2) / 0.0005) * 0.14
-    collar_rim = np.exp(-((tv - 0.89) ** 2) / 0.0014) * 0.12
-    chest_seam = np.exp(-((tv - 0.62) ** 2) / 0.0015) * 0.06
-    waist_hem = np.exp(-((tv - 0.08) ** 2) / 0.0015) * 0.12
-    weave = 0.018 * np.sin(tu * 110.0) * np.cos(tv * 110.0)
-    top_lum = np.clip(0.88 - zip_fold - collar_rim - chest_seam - waist_hem + weave, 0.62, 0.96)
+    zip_fold = np.exp(-((tu - 0.50) ** 2) / 0.0006) * 0.16
+    collar_rim = np.exp(-((tv - 0.92) ** 2) / 0.0014) * 0.18
+    waist_hem = np.exp(-((tv - 0.06) ** 2) / 0.0016) * 0.18
+    fold_rip = 0.028 * np.sin(tu * 22.0 + tv * 5.0)
+    weave = 0.022 * np.sin(tu * 115.0) * np.cos(tv * 115.0)
+    top_lum = np.clip(0.90 - zip_fold - collar_rim - waist_hem + fold_rip + weave, 0.56, 0.97)
     top_block = np.ones((240, 240, 4), dtype=np.float32)
     top_block[:, :, :3] = top_lum[:, :, None]
     _fill_padded_box(atlas, 0, 0, 256, 256, 8, top_block, 1.0)
 
-    # 9. CAP_HELMET (Alpha=255) - bright sculpted cap / pit helmet shell shading
+    # 9. CAP_HELMET (Alpha=255) - sculpted pit helmet / peaked cap shell with racing crown stripe & rim seal
     ch_y = np.linspace(0.0, 1.0, 112, dtype=np.float32)[:, None]
     ch_x = np.linspace(0.0, 1.0, 112, dtype=np.float32)[None, :]
-    ch_shade = np.clip(0.84 + 0.10 * np.sin(ch_y * math.pi) - 0.05 * np.abs(ch_x - 0.5), 0.72, 0.95)
+    ch_stripe = np.exp(-((ch_x - 0.50) ** 2) / 0.0040) * 0.18
+    ch_rim = np.exp(-((ch_y - 0.06) ** 2) / 0.0020) * 0.26
+    ch_shade = np.clip(0.88 + 0.10 * np.sin(ch_y * math.pi) - 0.06 * np.abs(ch_x - 0.5) - ch_rim + ch_stripe * 0.65, 0.48, 0.99)
     ch_block = np.ones((112, 112, 4), dtype=np.float32)
     ch_block[:, :, :3] = ch_shade[:, :, None]
     _fill_padded_box(atlas, 256, 128, 384, 256, 6, ch_block, 1.0)
 
-    # 10. VEST_OVERALLS (Alpha=255) - hi-vis vest / racing overalls with zipper & belt
+    # 10. VEST_OVERALLS (Alpha=255) - clean FIA woven Nomex overalls / hi-vis vest (subtle vertical zip & weave, no repeating limb stripes!)
     vx = np.linspace(0.0, 1.0, 112, dtype=np.float32)[None, :]
     vy = np.linspace(0.0, 1.0, 240, dtype=np.float32)[:, None]
-    belt = np.exp(-((vy - 0.42) ** 2) / 0.0022) * 0.20
-    zip_l = np.exp(-((vx - 0.50) ** 2) / 0.0012) * 0.14
-    vo_lum = np.clip(0.88 - belt - zip_l, 0.60, 0.95)
+    zip_l = np.exp(-((vx - 0.50) ** 2) / 0.0010) * 0.16
+    weave_v = 0.025 * np.sin(vx * 92.0) * np.cos(vy * 140.0)
+    side_shade = np.clip((np.abs(vx - 0.50) - 0.34) * 10.0, 0.0, 1.0) * 0.12
+    vo_lum = np.clip(0.90 + 0.06 * np.sin(vy * math.pi) - zip_l - side_shade + weave_v, 0.58, 0.96)
     vo_block = np.ones((240, 112, 4), dtype=np.float32)
     vo_block[:, :, :3] = vo_lum[:, :, None]
     _fill_padded_box(atlas, 384, 0, 512, 256, 6, vo_block, 1.0)
@@ -628,8 +631,8 @@ def _build_head_and_hair(bm, uv_lay, arm_obj, spec_name):
 
     if spec_name == "Pit_Mechanic":
         # Balaclava dark collar rooted solidly inside torso collar -> chin (zero neck gap!)
-        r0 = _make_ellipse_ring(bm, w_neck - up * 0.035, right * 0.068, fwd * 0.072, 8)
-        r1 = _make_ellipse_ring(bm, w_head + up * 0.030, right * 0.064, fwd * 0.070, 8)
+        r0 = _make_ellipse_ring(bm, w_neck - up * 0.035, right * 0.078, fwd * 0.078, 8)
+        r1 = _make_ellipse_ring(bm, w_head + up * 0.032, right * 0.072, fwd * 0.076, 8)
         _loft_rings(bm, [r0, r1], uv_lay, "GLOVE_VISOR", cap_start=True, cap_end=True)
 
         # Full-face motorsport pit helmet (~56 tris, shell Alpha=255, wrap visor Alpha=0)

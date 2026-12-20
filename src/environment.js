@@ -4101,13 +4101,20 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     const standingCheerPlacements = [];
     const standingPhonePlacements = [];
     const crowdFanPalette = [
-        new THREE.Color(0x991b1b), // Ferrari Rosso
-        new THREE.Color(0xcbd5e1), // Racing White / Silver
-        new THREE.Color(0x1f2937), // Charcoal
-        new THREE.Color(0x1e3a8a), // Navy
-        new THREE.Color(0x3f6212), // Olive
+        new THREE.Color(0x9e1b20), // Scuderia Rosso
+        new THREE.Color(0xd8dde4), // Racing White / Silver
+        new THREE.Color(0x1f2937), // Paddock Charcoal
+        new THREE.Color(0x1e3a8a), // Classic Navy
+        new THREE.Color(0x1d4d38), // British Racing Green
+        new THREE.Color(0xc2410c), // Papaya Orange
         new THREE.Color(0xb45309), // Mustard Amber
-        new THREE.Color(0x475569)  // Slate
+        new THREE.Color(0x0284c7), // Gulf Blue
+        new THREE.Color(0x475569), // Cool Slate
+        new THREE.Color(0xca8a04), // Giallo Modena
+        new THREE.Color(0x6b2135), // Burgundy Maroon
+        new THREE.Color(0x0f766e), // Aston Teal
+        new THREE.Color(0xd6d1c4), // Cream Linen
+        new THREE.Color(0x1d4ed8)  // Alpine Blue
     ];
     const moundFanClearanceZones = [];
 
@@ -4732,6 +4739,17 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     const wingRackInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.45, 0.95, 1.9), silverRibMat, 7);
     const garageTiresInst = new THREE.InstancedMesh(tireStackGeo, tireMat, 21);
     const toolCabsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.85, 1.1, 1.8), toolCabMat, 7);
+    const gunHoseMat = new THREE.MeshStandardMaterial({ color: 0x161920, roughness: 0.62, metalness: 0.25 });
+    const gunNozzleMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.42, metalness: 0.35 });
+    const fireExtMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.34, metalness: 0.32 });
+    const trolleySteelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.38, metalness: 0.72 });
+    const gunHosesInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.032, 0.032, 2.25, 6), gunHoseMat, 12);
+    const gunNozzlesInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.065, 0.048, 0.22, 6), gunNozzleMat, 12);
+    const pitExtingInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.11, 0.11, 0.68, 8), fireExtMat, 7);
+    const pitExtingNozzleInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.10, 0.08), gunHoseMat, 7);
+    const tireTrolleyInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.95, 0.08, 1.45), trolleySteelMat, 7);
+    gunHosesInst.castShadow = true;
+    pitExtingInst.castShadow = true;
 
     // Pit Garage Bays (7 bays spanning Z = -102 .. +22, open toward -X pit lane!)
     const pitCrewData = [];
@@ -4756,7 +4774,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
         portalRibsRInst.setMatrixAt(b, _dummyMat);
 
-        // Overhanging Pit-Wall Wheel-Gun Gantry Booms over yellow pit boxes (first 6 bays)
+        // Overhanging Pit-Wall Wheel-Gun Gantry Booms + coiled air hoses over yellow pit boxes (first 6 bays)
         if (b < 6) {
             const boomZ = 14 - b * 20;
             _dummyPos.set(16.2, 4.15, boomZ);
@@ -4766,6 +4784,16 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             _dummyPos.set(14.1, 3.95, boomZ);
             _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
             boomPodsInst.setMatrixAt(b, _dummyMat);
+
+            for (let hi = 0; hi < 2; hi++) {
+                const hz = boomZ + (hi === 0 ? -1.45 : 1.45);
+                _dummyPos.set(14.1, 2.82, hz);
+                _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                gunHosesInst.setMatrixAt(b * 2 + hi, _dummyMat);
+                _dummyPos.set(14.1, 1.66, hz);
+                _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                gunNozzlesInst.setMatrixAt(b * 2 + hi, _dummyMat);
+            }
         }
 
         // Front bay header fascia & illuminated team sign (unique texture per bay)
@@ -4797,12 +4825,21 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
         wingRackInst.setMatrixAt(b, _dummyMat);
 
-        // Tire stack & rolling tool cabinet inside bay
+        // Tire stack, rolling trolley base, fire extinguisher & rolling tool cabinet inside bay
+        _dummyPos.set(21.4, 0.18, bz - 5.2);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        tireTrolleyInst.setMatrixAt(b, _dummyMat);
         for (let t = 0; t < 3; t++) {
-            _dummyPos.set(21.4, 0.28 + t * 0.29, bz - 5.2);
+            _dummyPos.set(21.4, 0.34 + t * 0.29, bz - 5.2);
             _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
             garageTiresInst.setMatrixAt(b * 3 + t, _dummyMat);
         }
+        _dummyPos.set(19.25, 0.48, bz + 7.2);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        pitExtingInst.setMatrixAt(b, _dummyMat);
+        _dummyPos.set(19.25, 0.85, bz + 7.2);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        pitExtingNozzleInst.setMatrixAt(b, _dummyMat);
         _dummyPos.set(25.2, 0.68, bz + 4.4);
         _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
         toolCabsInst.setMatrixAt(b, _dummyMat);
@@ -4826,7 +4863,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     divWallsInst.setMatrixAt(7, _dummyMat);
     _dummyScale.set(1, 1, 1);
 
-    for (const inst of [divWallsInst, bayBacksInst, portalRibsLInst, portalRibsRInst, boomArmsInst, boomPodsInst, bayStripsInst, bayEpoxyInst, shutterBoxInst, wingRackInst, garageTiresInst, toolCabsInst]) {
+    for (const inst of [divWallsInst, bayBacksInst, portalRibsLInst, portalRibsRInst, boomArmsInst, boomPodsInst, bayStripsInst, bayEpoxyInst, shutterBoxInst, wingRackInst, garageTiresInst, toolCabsInst, gunHosesInst, gunNozzlesInst, pitExtingInst, pitExtingNozzleInst, tireTrolleyInst]) {
         inst.instanceMatrix.needsUpdate = true;
         garagesGroup.add(inst);
     }
@@ -4838,13 +4875,13 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     crewBodyInst.castShadow = true;
     crewBodyInst.receiveShadow = true;
     const crewSuitPalette = [
-        new THREE.Color(0xc81e1e),
-        new THREE.Color(0xd97706),
-        new THREE.Color(0x0284c7),
-        new THREE.Color(0x0f766e),
-        new THREE.Color(0x334155),
-        new THREE.Color(0x9333ea),
-        new THREE.Color(0x16a34a)
+        new THREE.Color(0xb91c1c), // Scuderia Rosso
+        new THREE.Color(0xd97706), // Papaya Gold
+        new THREE.Color(0x0369a1), // Gulf / Alpine Blue
+        new THREE.Color(0x0f766e), // Aston Teal
+        new THREE.Color(0x334155), // Silver/Slate
+        new THREE.Color(0x166534), // British Racing Green
+        new THREE.Color(0x475569)  // Technical Charcoal
     ];
     const crewEuler = new THREE.Euler();
     for (let m = 0; m < crewCount; m++) {
@@ -5026,6 +5063,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     marshalBasesInst.castShadow = true;
     const marshalRoofsInst = new THREE.InstancedMesh(marshalRoofGeo, boardPostMat, marshalCount);
     const marshalLegsInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.04, 0.04, 2.02, 6), boardPostMat, marshalCount * 4);
+    const marshalRailsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.56, 0.055, 0.055), standAccentMat, marshalCount * 4);
+    const marshalExtingInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.095, 0.095, 0.56, 8), fireExtMat, marshalCount);
     const marshalLedsInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.18, 0.85, 0.85), marshalLedMat, marshalCount);
     const marshalBodiesInst = new THREE.InstancedMesh(personaFallbacks.Marshal_Trackside, crowdMatWorkers, marshalCount);
     marshalBodiesInst.name = 'cornerMarshalBodies';
@@ -5034,9 +5073,11 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     const mGroupMat = new THREE.Matrix4();
     const mLocalMat = new THREE.Matrix4();
     const mWorldMat = new THREE.Matrix4();
+    const mRotMat = new THREE.Matrix4();
     const mUnitScale = new THREE.Vector3(1, 1, 1);
-    const marshalHiVisColor = new THREE.Color(0xf97316);
+    const marshalHiVisColor = new THREE.Color(0xea580c);
     let mLegIdx = 0;
+    let mRailIdx = 0;
 
     for (let i = 0; i < marshalCount; i++) {
         const mc = marshalConfigs[i];
@@ -5067,6 +5108,21 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             marshalLegsInst.setMatrixAt(mLegIdx++, mWorldMat);
         }
 
+        // Tubular orange safety guardrails around elevated marshal deck (front + rear + mid rail)
+        for (const ry of [2.68, 3.16]) {
+            mLocalMat.makeTranslation(-0.9, ry, 0.76);
+            mWorldMat.multiplyMatrices(mGroupMat, mLocalMat);
+            marshalRailsInst.setMatrixAt(mRailIdx++, mWorldMat);
+            mLocalMat.makeTranslation(-0.9, ry, -0.76);
+            mWorldMat.multiplyMatrices(mGroupMat, mLocalMat);
+            marshalRailsInst.setMatrixAt(mRailIdx++, mWorldMat);
+        }
+        // Trackside fire extinguisher mounted on deck corner
+        mLocalMat.makeTranslation(-1.50, 2.48, 0.56);
+        mWorldMat.multiplyMatrices(mGroupMat, mLocalMat);
+        marshalExtingInst.setMatrixAt(i, mWorldMat);
+        void mRotMat;
+
         mLocalMat.makeTranslation(0.0, 2.75, 0.0);
         mWorldMat.multiplyMatrices(mGroupMat, mLocalMat);
         marshalLedsInst.setMatrixAt(i, mWorldMat);
@@ -5078,7 +5134,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         marshalBodiesInst.setColorAt(i, marshalHiVisColor);
 
         const armPivot = new THREE.Group();
-        armPivot.position.set(-0.60, 3.35, 0.44);
+        armPivot.position.set(-1.18, 3.30, 0.62);
         const staff = new THREE.Mesh(marshalStaffGeo, boardPostMat);
         staff.position.set(0, 0.52, 0);
         const flagMesh = new THREE.Mesh(marshalFlagGeo, marshalFlagMat);
@@ -5093,7 +5149,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     if (marshalBodiesInst.instanceColor) marshalBodiesInst.instanceColor.needsUpdate = true;
     marshalBodiesInst.computeBoundingBox();
     marshalBodiesInst.computeBoundingSphere();
-    for (const inst of [marshalBasesInst, marshalRoofsInst, marshalLegsInst, marshalLedsInst, marshalBodiesInst]) {
+    for (const inst of [marshalBasesInst, marshalRoofsInst, marshalLegsInst, marshalRailsInst, marshalExtingInst, marshalLedsInst, marshalBodiesInst]) {
         inst.instanceMatrix.needsUpdate = true;
         envGroup.add(inst);
     }
