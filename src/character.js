@@ -330,8 +330,8 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
      */
     async function load(sources = {}) {
         const loader = createSharedGLTFLoader();
-        const seatedSrc = sources.seated || 'driver_seated.glb';
-        const walkerSrc = sources.walker || 'Character_Human.glb';
+        const seatedSrc = sources.seated || 'assets/models/driver_seated.glb';
+        const walkerSrc = sources.walker || 'assets/models/Character_Human.glb';
 
         const [seatedGltf, walkerGltf] = await Promise.all([
             loadGltfSource(loader, seatedSrc),

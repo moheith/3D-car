@@ -7,9 +7,9 @@ from mathutils import Vector, Matrix, Euler, Quaternion
 from mathutils.bvhtree import BVHTree
 
 ROOT_DIR = r"c:\Users\adith\OneDrive\Desktop\mayur\3D works\Car"
-SRC_RPM = os.path.join(ROOT_DIR, "readyplayer.me.glb")
-OUT_WALKER = os.path.join(ROOT_DIR, "Character_Human.glb")
-OUT_DRIVER = os.path.join(ROOT_DIR, "driver_seated.glb")
+SRC_RPM = os.path.join(ROOT_DIR, "blender_scripts", "sources", "readyplayer.me.glb")
+OUT_WALKER = os.path.join(ROOT_DIR, "assets", "models", "Character_Human.glb")
+OUT_DRIVER = os.path.join(ROOT_DIR, "assets", "models", "driver_seated.glb")
 
 
 # ---------------------------------------------------------------------------
@@ -1546,7 +1546,7 @@ def build_driver_seated_glb():
     prev_dir = r"C:\Users\adith\.gemini\antigravity\brain\5f507e82-6982-47ab-b104-7a11ef51e78f\scratch\wave22_m5"
     os.makedirs(prev_dir, exist_ok=True)
     existing = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT_DIR, "apex_gt_master.glb"))
+    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT_DIR, "assets", "models", "apex_gt_master.glb"))
     for o in list(bpy.data.objects):
         if o not in existing and not any(k in o.name.lower() for k in ("steer",)):
             bpy.data.objects.remove(o, do_unlink=True)

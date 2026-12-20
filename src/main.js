@@ -291,7 +291,7 @@ export async function init() {
 
     hud.setLoadingProgress(0.45, 'Loading Flagship GT Chassis & Custom Shaders...');
     carEntity = createPlayerCarEntity(SimBus, shaderSystem);
-    await carEntity.load('apex_gt_master.glb');
+    await carEntity.load('assets/models/apex_gt_master.glb');
     scene.add(carEntity.carRoot);
 
     hud.setLoadingProgress(0.60, 'Assembling 3.9L Twin-Turbo V8 & Frunk Bay...');
@@ -300,7 +300,7 @@ export async function init() {
 
     hud.setLoadingProgress(0.74, 'Loading Skinned IK Driver & Trackside Character...');
     charSys = createCharacterSystem(scene, SimBus, shaderSystem);
-    await charSys.load({ seated: 'driver_seated.glb', walker: 'Character_Human.glb' });
+    await charSys.load({ seated: 'assets/models/driver_seated.glb', walker: 'assets/models/Character_Human.glb' });
     charSys.syncSeatedToCar(carEntity.carChassis);
 
     hud.setLoadingProgress(0.84, 'Calibrating Pacejka Physics & V8 AudioWorklet...');
@@ -311,7 +311,7 @@ export async function init() {
 
     hud.setLoadingProgress(0.94, 'Deploying GT3 AI Rival Grid...');
     aiRacers = createAIRacers(scene, SimBus, env, shaderSystem);
-    await aiRacers.loadAll('ferrari_ai_base.glb');
+    await aiRacers.loadAll('assets/models/ferrari_ai_base.glb');
     aiRacers.resetGrid();
 
     // Initial weather & camera sync

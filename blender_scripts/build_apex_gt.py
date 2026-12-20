@@ -5,9 +5,9 @@ import bmesh
 from mathutils import Vector, Matrix
 
 ROOT_DIR = r"c:\Users\adith\OneDrive\Desktop\mayur\3D works\Car"
-SRC_GLB = os.path.join(ROOT_DIR, "ferrari.glb")
-OUT_MASTER = os.path.join(ROOT_DIR, "apex_gt_master.glb")
-OUT_AI = os.path.join(ROOT_DIR, "ferrari_ai_base.glb")
+SRC_GLB = os.path.join(ROOT_DIR, "blender_scripts", "sources", "ferrari.glb")
+OUT_MASTER = os.path.join(ROOT_DIR, "assets", "models", "apex_gt_master.glb")
+OUT_AI = os.path.join(ROOT_DIR, "assets", "models", "ferrari_ai_base.glb")
 
 
 def make_pbr_mat(name, base_color, roughness=0.5, metallic=0.0, alpha=1.0,

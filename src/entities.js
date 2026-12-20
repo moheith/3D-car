@@ -1490,11 +1490,11 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
 
     /**
      * Loads `apex_gt_master.glb` with GLTFLoader + DRACOLoader + MeshoptDecoder.
-     * Accepts a URL string (default `'apex_gt_master.glb'`) or an ArrayBuffer for Node/offline tests.
+     * Accepts a URL string (default `'assets/models/apex_gt_master.glb'`) or an ArrayBuffer for Node/offline tests.
      *
-     * @param {string|ArrayBuffer} [source='apex_gt_master.glb']
+     * @param {string|ArrayBuffer} [source='assets/models/apex_gt_master.glb']
      */
-    async function load(source = 'apex_gt_master.glb') {
+    async function load(source = 'assets/models/apex_gt_master.glb') {
         const loader = createSharedGLTFLoader();
         const gltf = await loadGltfSource(loader, source);
         wireLoadedGltf(gltf);

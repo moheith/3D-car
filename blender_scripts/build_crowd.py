@@ -23,8 +23,8 @@ import numpy as np
 from mathutils import Vector, Matrix, Euler
 
 ROOT_DIR = r"c:\Users\adith\OneDrive\Desktop\mayur\3D works\Car"
-SRC_CHAR_GLB = os.path.join(ROOT_DIR, "Character_Human.glb")
-OUT_GLB = os.path.join(ROOT_DIR, "crowd_personas.glb")
+SRC_CHAR_GLB = os.path.join(ROOT_DIR, "assets", "models", "Character_Human.glb")
+OUT_GLB = os.path.join(ROOT_DIR, "assets", "models", "crowd_personas.glb")
 PREVIEW_DIR = r"C:\Users\adith\.gemini\antigravity\brain\5f507e82-6982-47ab-b104-7a11ef51e78f\scratch\wave22_m4"
 PREVIEW_PNG = os.path.join(PREVIEW_DIR, "crowd_blender_preview.png")
 

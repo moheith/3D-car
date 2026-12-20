@@ -16,7 +16,6 @@ import {
     TRACK_SAMPLES,
     PIT_SAMPLES,
     DRIVE_MODES,
-    WEATHER_PRESETS,
     GRAPHICS_PRESETS,
     SIM_EVENTS,
     SimBus

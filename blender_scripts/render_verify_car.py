@@ -63,7 +63,7 @@ def aim_camera(cam_obj, loc, target, lens=42):
 
 def inspect_master():
     reset_scene()
-    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT, "apex_gt_master.glb"))
+    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT, "assets", "models", "apex_gt_master.glb"))
     total_tris = 0
     print("=== APEX_GT_MASTER SUMMARY ===")
     for obj in sorted(bpy.data.objects, key=lambda o: o.name):
@@ -149,7 +149,7 @@ def inspect_master():
 
 def inspect_ai():
     reset_scene()
-    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT, "ferrari_ai_base.glb"))
+    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT, "assets", "models", "ferrari_ai_base.glb"))
     total_tris = 0
     print("=== FERRARI_AI_BASE SUMMARY ===")
     for obj in sorted(bpy.data.objects, key=lambda o: o.name):

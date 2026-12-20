@@ -72,7 +72,7 @@ def aim(cam, loc, tgt, lens=45):
 
 def verify_character():
     reset_scene()
-    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT, "Character_Human.glb"))
+    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT, "assets", "models", "Character_Human.glb"))
     bpy.context.view_layer.update()
 
     print("=== CHARACTER_HUMAN SUMMARY ===")
@@ -120,8 +120,8 @@ def verify_character():
 
 def verify_driver_and_car():
     reset_scene()
-    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT, "apex_gt_master.glb"))
-    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT, "driver_seated.glb"))
+    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT, "assets", "models", "apex_gt_master.glb"))
+    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT, "assets", "models", "driver_seated.glb"))
     bpy.context.view_layer.update()
 
     print("=== DRIVER_SEATED IN APEX_GT_MASTER SUMMARY ===")

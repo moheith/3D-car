@@ -3262,12 +3262,12 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         ['Pit_Mechanic', crewBodyInst]
     ];
 
-    // Async browser-only hot-swap of `./crowd_personas.glb` geometries + Crowd_Atlas_Diff semantic RGBA atlas
+    // Async browser-only hot-swap of `./assets/models/crowd_personas.glb` geometries + Crowd_Atlas_Diff semantic RGBA atlas
     if (isBrowserDomAvailable()) {
         try {
             const gltfLoader = createSharedGLTFLoader();
             gltfLoader.load(
-                './crowd_personas.glb',
+                './assets/models/crowd_personas.glb',
                 (gltf) => {
                     if (!gltf || !gltf.scene) return;
                     gltf.scene.updateMatrixWorld(true);

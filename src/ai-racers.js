@@ -975,11 +975,11 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
 
     /**
      * Loads `ferrari_ai_base.glb` once and instantiates 4 painted/rigged GT3 rivals.
-     * Supports URL string (default `'ferrari_ai_base.glb'`) or ArrayBuffer/TypedArray for Node tests.
+     * Supports URL string (default `'assets/models/ferrari_ai_base.glb'`) or ArrayBuffer/TypedArray for Node tests.
      *
-     * @param {string|ArrayBuffer|ArrayBufferView} [source='ferrari_ai_base.glb']
+     * @param {string|ArrayBuffer|ArrayBufferView} [source='assets/models/ferrari_ai_base.glb']
      */
-    async function loadAll(source = 'ferrari_ai_base.glb') {
+    async function loadAll(source = 'assets/models/ferrari_ai_base.glb') {
         const loader = createSharedGLTFLoader();
         const gltf = await loadGltfSource(loader, source);
 
