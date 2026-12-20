@@ -3290,6 +3290,100 @@ export function createShaderSystem(simBus = SimBus) {
         });
     }
 
+    // ------------------------------------------------------------------------
+    // P. LIT BILLOWING TIRE SMOKE / SPRAY / GRAVEL DUST BILLBOARD SHADER
+    // ------------------------------------------------------------------------
+    function createTireSmokeMaterial(map = null) {
+        return new THREE.ShaderMaterial({
+            name: 'ApexTireSmokeMat',
+            uniforms: {
+                uMap: { value: map || null },
+                uTime: sharedUniforms.uTime,
+                uSunDir: sharedUniforms.uSunDir,
+                uSunsetMix: sharedUniforms.uSunsetMix,
+                uNightMix: sharedUniforms.uNightMix,
+                uWetness: sharedUniforms.uWetness
+            },
+            vertexShader: /* glsl */`
+                attribute float aLife;
+                attribute float aKind; // 0 = thick tire smoke, 1 = cool wet spray, 2 = warm gravel dust
+                attribute float aSeed;
+                varying vec2 vUv;
+                varying float vLife;
+                varying float vKind;
+                varying float vSeed;
+                void main() {
+                    vUv = uv;
+                    vLife = clamp(aLife, 0.0, 1.0);
+                    vKind = aKind;
+                    vSeed = aSeed;
+                    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+                    #ifdef USE_INSTANCING
+                        mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+                    #endif
+                    gl_Position = projectionMatrix * mv;
+                }
+            `,
+            fragmentShader: /* glsl */`
+                uniform sampler2D uMap;
+                uniform float uTime;
+                uniform vec3 uSunDir;
+                uniform float uSunsetMix;
+                uniform float uNightMix;
+                uniform float uWetness;
+                varying vec2 vUv;
+                varying float vLife;
+                varying float vKind;
+                varying float vSeed;
+                void main() {
+                    // Per-puff rotating curl UV eliminates identical repeating cloud silhouettes
+                    float spin = vSeed * 6.28318 + vLife * (vSeed > 0.5 ? 1.35 : -1.35);
+                    float cs = cos(spin);
+                    float sn = sin(spin);
+                    vec2 cUv = vUv - 0.5;
+                    vec2 rUv = vec2(cUv.x * cs - cUv.y * sn, cUv.x * sn + cUv.y * cs) + 0.5;
+                    vec4 tex = texture2D(uMap, clamp(rUv, 0.0, 1.0));
+                    if (tex.a < 0.01) discard;
+
+                    // Soft vertical dome shading: bright sunlit billowing crest vs shadowed rubber-dark belly
+                    float upShade = smoothstep(0.14, 0.86, vUv.y);
+                    float radial = 1.0 - smoothstep(0.08, 0.50, length(cUv));
+                    float coreLight = 0.58 + 0.42 * upShade + 0.16 * radial;
+
+                    vec3 smokeHi = mix(vec3(0.96, 0.97, 0.99), vec3(1.06, 0.86, 0.68), clamp(uSunsetMix, 0.0, 1.0));
+                    vec3 smokeLo = mix(vec3(0.36, 0.39, 0.44), vec3(0.34, 0.28, 0.34), clamp(uSunsetMix, 0.0, 1.0));
+                    vec3 smokeCol = mix(smokeLo, smokeHi, smoothstep(0.18, 0.82, upShade + (tex.r - 0.88) * 1.4));
+
+                    // Branch subtle palette tint per kind (0 smoke, 1 cool wet mist spray, 2 warm sand/gravel dust)
+                    vec3 sprayCol = mix(vec3(0.56, 0.62, 0.70), vec3(0.84, 0.89, 0.95), upShade);
+                    vec3 dustCol = mix(vec3(0.54, 0.44, 0.30), vec3(0.84, 0.72, 0.54), upShade);
+                    vec3 col = smokeCol;
+                    float density = 0.46;
+                    if (vKind > 1.5) {
+                        col = dustCol;
+                        density = 0.52;
+                    } else if (vKind > 0.5) {
+                        col = sprayCol;
+                        density = 0.30;
+                    }
+
+                    // Weather ambient grading (dim slightly at night/storm so smoke never glows unnaturally)
+                    float rainDim = smoothstep(0.44, 1.0, clamp(uWetness, 0.0, 1.0));
+                    col *= coreLight * mix(1.0, 0.72, rainDim * 0.55) * mix(1.0, 0.34, clamp(uNightMix, 0.0, 1.0));
+
+                    float envIn = smoothstep(0.0, 0.08, vLife);
+                    float envOut = pow(1.0 - smoothstep(0.18, 1.0, vLife), 1.55);
+                    float a = tex.a * density * envIn * envOut;
+                    if (a < 0.006) discard;
+                    gl_FragColor = vec4(col, clamp(a, 0.0, 0.78));
+                }
+            `,
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.NormalBlending
+        });
+    }
+
     function getUniforms() {
         return sharedUniforms;
     }
@@ -3309,6 +3403,7 @@ export function createShaderSystem(simBus = SimBus) {
         createWildflowerMaterial,
         createGpuRainMaterial,
         createSplashRingMaterial,
+        createTireSmokeMaterial,
         createLedTickerMaterial,
         enhanceSkyboxMaterial,
         applyFoliageWind,

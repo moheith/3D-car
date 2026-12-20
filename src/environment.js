@@ -5789,7 +5789,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     // ------------------------------------------------------------------------
     // 11. POOLED GPU PARTICLE SYSTEMS, GPU SLANTED RAIN & PUDDLE SPLASH RINGS
     // ------------------------------------------------------------------------
-    const SMOKE_COUNT = 160;
+    const SMOKE_COUNT = 260;
     const SPARK_COUNT = 160;
     const GRAVEL_COUNT = 140;
     const RAIN_COUNT = 1800;
@@ -5806,19 +5806,30 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             vz: new Float32Array(count),
             life: new Float32Array(count),
             maxLife: new Float32Array(count),
-            size: new Float32Array(count)
+            size: new Float32Array(count),
+            kind: new Float32Array(count),
+            seed: new Float32Array(count)
         };
     }
 
     const smokeState = createParticlePoolState(SMOKE_COUNT);
     const smokeGeo = new THREE.PlaneGeometry(1.0, 1.0);
-    const smokeMat = new THREE.MeshBasicMaterial({
-        map: createSmokeSpriteTexture(),
-        color: 0xe2e8f0,
-        transparent: true,
-        opacity: 0.30,
-        depthWrite: false
-    });
+    const smokeLifeAttr = new THREE.InstancedBufferAttribute(new Float32Array(SMOKE_COUNT), 1);
+    const smokeKindAttr = new THREE.InstancedBufferAttribute(new Float32Array(SMOKE_COUNT), 1);
+    const smokeSeedAttr = new THREE.InstancedBufferAttribute(new Float32Array(SMOKE_COUNT), 1);
+    smokeGeo.setAttribute('aLife', smokeLifeAttr);
+    smokeGeo.setAttribute('aKind', smokeKindAttr);
+    smokeGeo.setAttribute('aSeed', smokeSeedAttr);
+    const smokeTex = createSmokeSpriteTexture();
+    const smokeMat = (typeof hooks.createTireSmokeMaterial === 'function')
+        ? hooks.createTireSmokeMaterial(smokeTex)
+        : new THREE.MeshBasicMaterial({
+            map: smokeTex,
+            color: 0xe2e8f0,
+            transparent: true,
+            opacity: 0.45,
+            depthWrite: false
+        });
     const smokeInst = new THREE.InstancedMesh(smokeGeo, smokeMat, SMOKE_COUNT);
     smokeInst.name = 'smokeParticlePool';
     smokeInst.frustumCulled = false;
@@ -5921,23 +5932,33 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         const vzBase = vel ? vel.z : 0;
         const clampedInt = clamp(intensity, 0.1, 3.0);
 
-        if (type === 'smoke' || type === 'spray') {
+        if (type === 'smoke' || type === 'spray' || type === 'dust') {
             smokeInst.visible = true;
-            const isSpray = (type === 'spray');
-            const count = isSpray ? Math.max(1, Math.round(1.6 * clampedInt)) : Math.max(1, Math.round(2 * clampedInt));
+            const kindVal = type === 'dust' ? 2.0 : (type === 'spray' ? 1.0 : 0.0);
+            const isSpray = kindVal === 1.0;
+            const isDust = kindVal === 2.0;
+            const count = isSpray ? Math.max(1, Math.round(1.6 * clampedInt)) : Math.max(1, Math.round(1.8 * clampedInt));
             for (let k = 0; k < count; k++) {
                 const idx = smokeState.cursor;
                 smokeState.cursor = (idx + 1) % SMOKE_COUNT;
-                smokeState.px[idx] = pos.x + (fastRand() - 0.5) * (isSpray ? 0.55 : 0.35);
-                smokeState.py[idx] = pos.y + (isSpray ? 0.06 : 0.12) + fastRand() * (isSpray ? 0.18 : 0.14);
-                smokeState.pz[idx] = pos.z + (fastRand() - 0.5) * (isSpray ? 0.55 : 0.35);
-                smokeState.vx[idx] = vxBase * (isSpray ? 0.45 : 0.25) + (fastRand() - 0.5) * (isSpray ? 1.4 : 1.1);
-                smokeState.vy[idx] = isSpray ? (0.28 + fastRand() * 0.55) : (0.65 + fastRand() * 0.85);
-                smokeState.vz[idx] = vzBase * (isSpray ? 0.45 : 0.25) + (fastRand() - 0.5) * (isSpray ? 1.4 : 1.1);
-                smokeState.maxLife[idx] = isSpray ? (0.42 + fastRand() * 0.28) : (0.85 + fastRand() * 0.55);
+                smokeState.px[idx] = pos.x + (fastRand() - 0.5) * (isSpray ? 0.55 : 0.30);
+                smokeState.py[idx] = pos.y + (isSpray ? 0.06 : 0.08) + fastRand() * (isSpray ? 0.18 : 0.14);
+                smokeState.pz[idx] = pos.z + (fastRand() - 0.5) * (isSpray ? 0.55 : 0.30);
+                smokeState.vx[idx] = vxBase * (isSpray ? 0.45 : 0.20) + (fastRand() - 0.5) * (isSpray ? 1.4 : 1.75);
+                smokeState.vy[idx] = isSpray ? (0.28 + fastRand() * 0.55) : (isDust ? (0.48 + fastRand() * 0.75) : (0.45 + fastRand() * 0.65));
+                smokeState.vz[idx] = vzBase * (isSpray ? 0.45 : 0.20) + (fastRand() - 0.5) * (isSpray ? 1.4 : 1.75);
+                smokeState.maxLife[idx] = isSpray ? (0.42 + fastRand() * 0.28) : (isDust ? (0.85 + fastRand() * 0.45) : (0.95 + fastRand() * 0.65));
                 smokeState.life[idx] = smokeState.maxLife[idx];
-                smokeState.size[idx] = isSpray ? (0.62 + 0.48 * clampedInt) : (0.45 + 0.35 * clampedInt);
+                smokeState.size[idx] = isSpray ? (0.58 + 0.44 * clampedInt) : (isDust ? (0.62 + 0.40 * clampedInt) : (0.54 + 0.36 * clampedInt));
+                smokeState.kind[idx] = kindVal;
+                smokeState.seed[idx] = fastRand();
+                smokeKindAttr.setX(idx, kindVal);
+                smokeSeedAttr.setX(idx, smokeState.seed[idx]);
+                smokeLifeAttr.setX(idx, 0.0);
             }
+            smokeKindAttr.needsUpdate = true;
+            smokeSeedAttr.needsUpdate = true;
+            smokeLifeAttr.needsUpdate = true;
         } else if (type === 'sparks') {
             sparkInst.visible = true;
             const count = Math.max(2, Math.round(8 * clampedInt));
@@ -6623,10 +6644,13 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                         smokeState.px[i] += smokeState.vx[i] * safeDt;
                         smokeState.py[i] += smokeState.vy[i] * safeDt;
                         smokeState.pz[i] += smokeState.vz[i] * safeDt;
-                        smokeState.vx[i] *= 1.0 - Math.min(1.0, safeDt * 1.8);
-                        smokeState.vz[i] *= 1.0 - Math.min(1.0, safeDt * 1.8);
+                        smokeState.vx[i] *= 1.0 - Math.min(1.0, safeDt * 1.45);
+                        smokeState.vz[i] *= 1.0 - Math.min(1.0, safeDt * 1.45);
                         const t = 1.0 - (smokeState.life[i] / smokeState.maxLife[i]);
-                        const sc = Math.min(1.25, smokeState.size[i] * (0.7 + t * 2.3) * (1.0 - t * 0.4));
+                        smokeLifeAttr.setX(i, t);
+                        const isSprayP = smokeState.kind[i] > 0.5 && smokeState.kind[i] < 1.5;
+                        const maxSc = isSprayP ? 1.35 : 1.92;
+                        const sc = Math.min(maxSc, smokeState.size[i] * (0.58 + Math.pow(t, 0.72) * 2.15));
                         _dummyPos.set(smokeState.px[i], smokeState.py[i], smokeState.pz[i]);
                         let hideNearCam = false;
                         if (camPos) {
@@ -6651,7 +6675,10 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                     }
                 }
             }
-            if (smokeDirty) smokeInst.instanceMatrix.needsUpdate = true;
+            if (smokeDirty) {
+                smokeInst.instanceMatrix.needsUpdate = true;
+                smokeLifeAttr.needsUpdate = true;
+            }
             if (smokeAlive === 0) smokeInst.visible = false;
         }
 

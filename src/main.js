@@ -1594,16 +1594,16 @@ export async function init() {
 
             if (wantsSmoke) {
                 smokeEmitTimer += dt;
-                if (smokeEmitTimer >= 0.035) {
+                if (smokeEmitTimer >= 0.030) {
                     smokeEmitTimer = 0.0;
                     const smokeInt = clamp(
-                        Math.abs(physics.state.rearSlipAngle) * 2.4 + physics.state.handbrake * 0.8 + physics.state.slipRatio * 0.8,
-                        0.4,
-                        2.0
+                        Math.abs(physics.state.rearSlipAngle) * 2.2 + physics.state.handbrake * 0.85 + physics.state.slipRatio * 0.85,
+                        0.5,
+                        1.85
                     );
-                    _smokePos.set(wheels.rl.x, wheels.rl.y - VEHICLE_SPECS.wheelRadius + 0.08, wheels.rl.z);
+                    _smokePos.set(wheels.rl.x - cosY * 0.24, wheels.rl.y - VEHICLE_SPECS.wheelRadius + 0.08, wheels.rl.z + sinY * 0.24);
                     env.emitParticles('smoke', _smokePos, _particleVel, smokeInt);
-                    _smokePos.set(wheels.rr.x, wheels.rr.y - VEHICLE_SPECS.wheelRadius + 0.08, wheels.rr.z);
+                    _smokePos.set(wheels.rr.x + cosY * 0.24, wheels.rr.y - VEHICLE_SPECS.wheelRadius + 0.08, wheels.rr.z - sinY * 0.24);
                     env.emitParticles('smoke', _smokePos, _particleVel, smokeInt);
                     if (typeof env.emitSkidmark === 'function') {
                         const skidLen = clamp(Math.abs(physics.state.speedKmh) * 0.025 + 0.45, 0.55, 1.85);
@@ -1635,13 +1635,15 @@ export async function init() {
 
             if ((surfType === 'gravel' || surfType === 'grass') && physics.state.speedKmh > 10) {
                 gravelEmitTimer += dt;
-                if (gravelEmitTimer >= 0.045) {
+                if (gravelEmitTimer >= 0.042) {
                     gravelEmitTimer = 0.0;
-                    const gravInt = clamp(physics.state.speedKmh / 75.0, 0.4, 2.2);
+                    const gravInt = clamp(physics.state.speedKmh / 72.0, 0.4, 2.2);
                     _smokePos.set(wheels.rl.x, wheels.rl.y - VEHICLE_SPECS.wheelRadius + 0.05, wheels.rl.z);
                     env.emitParticles('gravel', _smokePos, _particleVel, gravInt);
+                    env.emitParticles('dust', _smokePos, _particleVel, gravInt * 0.45);
                     _smokePos.set(wheels.rr.x, wheels.rr.y - VEHICLE_SPECS.wheelRadius + 0.05, wheels.rr.z);
                     env.emitParticles('gravel', _smokePos, _particleVel, gravInt);
+                    env.emitParticles('dust', _smokePos, _particleVel, gravInt * 0.45);
                 }
             }
         }
