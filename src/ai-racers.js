@@ -413,15 +413,25 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
 
         const headlightSpot = new THREE.SpotLight(0xfff5e0, 0, 56, Math.PI * 0.24, 0.60, 1.5);
         headlightSpot.castShadow = false;
+        headlightSpot.visible = false; // Gated off in Day/Eco to avoid wasted fragment ALU!
         headlightSpot.position.set(0, 0.62, -1.95);
         headlightSpot.target.position.set(0, 0.0, -22.0);
         chassis.add(beamL, beamR, headlightSpot, headlightSpot.target);
 
         aiGroup.add(root);
 
+        // Authentic FIA GT3 driver personality profiles (no rubber-banding speed hacks!)
+        const PERSONAS = [
+            { wetSkill: 0.96, consistency: 0.98, brakeConf: 1.03, draftGain: 1.05, defendTendency: 0.72, helmetColor: 0xfacc15, helmetStripe: 0x0e2f7a }, // Lorenzo Vance #16
+            { wetSkill: 1.04, consistency: 0.99, brakeConf: 0.99, draftGain: 1.00, defendTendency: 0.80, helmetColor: 0xf8fafc, helmetStripe: 0xd97706 }, // Elena Rostova #7 (wet specialist!)
+            { wetSkill: 0.93, consistency: 0.94, brakeConf: 1.06, draftGain: 1.08, defendTendency: 0.58, helmetColor: 0xe5e7eb, helmetStripe: 0xdc2626 }, // Marcus Sato #88 (late braker!)
+            { wetSkill: 0.91, consistency: 0.97, brakeConf: 0.96, draftGain: 0.98, defendTendency: 0.48, helmetColor: 0xdc2626, helmetStripe: 0xf8fafc }  // Julian Mercer #23 (smooth clean racer)
+        ];
+        const persona = PERSONAS[idx % PERSONAS.length];
+
         const topSpeed = typeof cfg.topSpeed === 'number'
             ? cfg.topSpeed
-            : (76.0 + (cfg.skill || 0.9) * 15.0); // ~88.75..90.4 m/s (~320..325 km/h)
+            : (78.5 + (cfg.skill || 0.9) * 14.5); // ~90.8..92.4 m/s (~327..333 km/h) competitive GT3 pack!
 
         const surfInit = queryTrackSurface(cfg.gridSlot.x, cfg.gridSlot.z, {});
 
@@ -432,10 +442,12 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             team: cfg.team || 'GT3 Team',
             number: cfg.number,
             color: cfg.color,
+            accentColor: cfg.accentColor || 0xdc2626,
             colorHex: toHexString(cfg.color),
             accentColorHex: toHexString(cfg.accentColor || 0xdc2626),
             skill: cfg.skill,
             aggression: cfg.aggression,
+            persona,
             topSpeed,
             preferredOffset: cfg.lineOffset || 0.0,
             gridSlot: cfg.gridSlot,
@@ -465,12 +477,26 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             speed: 0.0,
             speedMs: 0.0,
             speedKmh: 0,
+            gear: 1,
+            rpm: VEHICLE_SPECS.idleRpm,
+            shiftCooldown: 0.0,
+            backfireTimer: 0.0,
+            brakeTemp: 0.0,
+            slipAngle: 0.0,
+            isSliding: false,
+            surfaceType: surfInit.surfaceType || 'asphalt',
+            draftFactor: 0.0,
             steerAngle: 0.0,
             wheelRoll: 0.0,
             braking: 0.0,
             throttle: 0.0,
             lateralOffset: surfInit.signedOffset,
             overtakeOffset: 0.0,
+            passSide: 0,
+            passHoldTimer: 0.0,
+            defendSide: 0,
+            defendTimer: 0.0,
+            defendCooldown: 0.0,
             arcDist: surfInit.arcDist,
             frameStartArcDist: surfInit.arcDist,
             lap: 1,
@@ -497,6 +523,7 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
     // Zero-GC dynamic obstacle export pool for physics.js
     let activeRacerCount = racers.length;
     let aiShadowsEnabled = true;
+    let ecoModeActive = false;
 
     const _obstaclePool = racers.map((r) => ({
         id: r.id,
@@ -535,6 +562,9 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         if (!cfg || typeof cfg !== 'object') return;
         if (typeof cfg.aiCount === 'number') {
             setActiveCount(cfg.aiCount);
+        }
+        if (typeof cfg.cpuMode === 'string') {
+            ecoModeActive = (cfg.cpuMode === 'eco');
         }
         if (typeof cfg.shadows === 'boolean' || typeof cfg.shadowSize === 'number') {
             aiShadowsEnabled = typeof cfg.shadowSize === 'number' ? (cfg.shadowSize > 0) : Boolean(cfg.shadows);
@@ -787,7 +817,9 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         const showBeams = nextOpacity > 0.005;
         racer.beams[0].visible = showBeams;
         racer.beams[1].visible = showBeams;
-        racer.headlightSpot.intensity = headlightsOn ? 26.0 : 0.0;
+        const useSpot = headlightsOn && !ecoModeActive;
+        racer.headlightSpot.visible = useSpot;
+        racer.headlightSpot.intensity = useSpot ? 26.0 : 0.0;
     }
 
     function emitPhaseChange(nextPhase, extra = {}) {
@@ -833,12 +865,26 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             r.speed = 0.0;
             r.speedMs = 0.0;
             r.speedKmh = 0;
+            r.gear = 1;
+            r.rpm = VEHICLE_SPECS.idleRpm;
+            r.shiftCooldown = 0.0;
+            r.backfireTimer = 0.0;
+            r.brakeTemp = 0.0;
+            r.slipAngle = 0.0;
+            r.isSliding = false;
+            r.surfaceType = surf.surfaceType || 'asphalt';
+            r.draftFactor = 0.0;
             r.steerAngle = 0.0;
             r.wheelRoll = 0.0;
             r.braking = 0.65;
             r.throttle = 0.0;
             r.lateralOffset = surf.signedOffset;
             r.overtakeOffset = 0.0;
+            r.passSide = 0;
+            r.passHoldTimer = 0.0;
+            r.defendSide = 0;
+            r.defendTimer = 0.0;
+            r.defendCooldown = 0.0;
             r.arcDist = surf.arcDist;
             r.frameStartArcDist = surf.arcDist;
             r.lap = 1;
@@ -1140,28 +1186,84 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
     }
 
     // ------------------------------------------------------------------------
-    // 6. AI RACING LINE, LOOKAHEAD BRAKING & OVERTAKING SOLVER
+    // 6. AI RACING LINE, SLIPSTREAM, COMMITTED OVERTAKING, DEFENDING & GEARBOX
     // ------------------------------------------------------------------------
     const _colScratch = { collided: false, normalX: 0, normalZ: 0, penetration: 0, hitType: 'none' };
     const _playerSurfScratch = {};
 
-    function computeLookaheadTargetSpeed(racer, sampleIdx, gripMult) {
-        let limit = racer.topSpeed * (0.94 + 0.06 * Math.sqrt(gripMult));
-        if (racePhase === RACE_PHASES.FINISHED || racer.finished) {
-            limit = Math.min(limit, 36.0);
-        } else if (racePhase === RACE_PHASES.FREE_ROAM) {
-            limit = Math.min(limit, racer.topSpeed * 0.88);
+    function updateVirtualGearbox(racer, dt, prevSpeed) {
+        const ratios = VEHICLE_SPECS.gearRatios;
+        const wheelR = VEHICLE_SPECS.wheelRadius;
+        const fd = VEHICLE_SPECS.finalDrive;
+        const wheelOmega = Math.max(0, racer.speed / wheelR);
+        const gearIdx = clamp(racer.gear | 0, 1, ratios.length - 1);
+        const rawRpm = (wheelOmega * ratios[gearIdx] * fd * 60.0) / TWO_PI;
+        const isLaunching = (racePhase === RACE_PHASES.COUNTDOWN) || (racer.launchReactionTimer > 0);
+
+        if (racer.shiftCooldown > 0) racer.shiftCooldown = Math.max(0, racer.shiftCooldown - dt);
+        if (racer.backfireTimer > 0) racer.backfireTimer = Math.max(0, racer.backfireTimer - dt);
+
+        if (isLaunching) {
+            const targetLaunchRpm = racePhase === RACE_PHASES.COUNTDOWN
+                ? (3600 + 950 * (0.5 + 0.5 * Math.sin(countdownElapsed * (8.5 + racer.index * 1.4) + racer.index)))
+                : 5400;
+            racer.gear = 1;
+            racer.rpm += (targetLaunchRpm - racer.rpm) * expAlpha(10.0, dt);
+            return;
         }
 
-        const aBrakeComfort = (10.8 + racer.skill * 1.4) * gripMult;
-        const skillCornerMult = (0.85 + racer.skill * 0.09) * Math.sqrt(gripMult);
+        const clampedRpm = clamp(rawRpm, VEHICLE_SPECS.idleRpm, VEHICLE_SPECS.redlineRpm + 180);
+        racer.rpm += (clampedRpm - racer.rpm) * expAlpha(20.0, dt);
 
-        // Scan 220m ahead along pre-sampled circuit curvature & grip limits
-        const maxLookSamples = 198;
+        if (racer.shiftCooldown <= 0) {
+            // Realistic GT3 upshift ~8350 rpm (slight aggression variance)
+            const upshiftRpm = 8150 + racer.aggression * 280;
+            if (racer.gear < ratios.length - 1 && rawRpm > upshiftRpm && racer.speed >= prevSpeed - 0.1) {
+                racer.gear += 1;
+                racer.shiftCooldown = 0.24;
+                racer.backfireTimer = racer.throttle > 0.65 ? (0.09 + Math.random() * 0.08) : 0.0;
+                const nextRaw = (wheelOmega * ratios[racer.gear] * fd * 60.0) / TWO_PI;
+                racer.rpm = clamp(nextRaw, VEHICLE_SPECS.idleRpm + 800, VEHICLE_SPECS.redlineRpm);
+            } else if (racer.gear > 1) {
+                const lowerRaw = (wheelOmega * ratios[racer.gear - 1] * fd * 60.0) / TWO_PI;
+                const downshiftTrigger = racer.braking > 0.25 ? 4950 : 4100;
+                if (rawRpm < downshiftTrigger && lowerRaw < 8050) {
+                    racer.gear -= 1;
+                    racer.shiftCooldown = 0.22;
+                    racer.rpm = clamp(lowerRaw + 520, VEHICLE_SPECS.idleRpm, VEHICLE_SPECS.redlineRpm);
+                    if (racer.braking > 0.35 && racer.speed > 26.0) {
+                        racer.backfireTimer = 0.12 + Math.random() * 0.10;
+                    }
+                }
+            }
+        }
+    }
+
+    function computeLookaheadTargetSpeed(racer, sampleIdx, gripMult, effectiveWetGrip, dirtyAirFactor) {
+        const persona = racer.persona;
+        const isWet = gripMult < 0.92;
+        const wetScale = isWet ? persona.wetSkill : 1.0;
+
+        // Subtle organic lap/corner rhythm (prevents robotic identical lap telemetry, zero rubber-banding hacks!)
+        const rhythm = 1.0 + Math.sin(racer.arcDist * 0.0042 + racer.index * 2.1 + racer.lap * 1.7) * (1.0 - persona.consistency) * 0.55;
+        let limit = racer.topSpeed * (0.95 + 0.05 * Math.sqrt(effectiveWetGrip)) * rhythm;
+        if (racePhase === RACE_PHASES.FINISHED || racer.finished) {
+            limit = Math.min(limit, 34.0);
+        } else if (racePhase === RACE_PHASES.FREE_ROAM) {
+            limit = Math.min(limit, racer.topSpeed * 0.90);
+        }
+
+        // Physical curvature lookahead braking with trail-brake persona + wet caution + dirty-air wash
+        const aeroWashMult = 1.0 - dirtyAirFactor * 0.045;
+        const aBrakeComfort = (11.2 + racer.skill * 1.55) * persona.brakeConf * effectiveWetGrip;
+        const skillCornerMult = (0.87 + racer.skill * 0.095) * wetScale * Math.sqrt(effectiveWetGrip) * aeroWashMult;
+
+        // Scan 235m ahead along pre-sampled circuit curvature & grip limits
+        const maxLookSamples = 212;
         for (let k = 1; k <= maxLookSamples; k += 2) {
             const sAhead = TRACK_SAMPLES[(sampleIdx + k) % SAMPLE_COUNT];
             const distAhead = k * SAMPLE_STEP_M;
-            const vCorner = clamp(sAhead.targetSpeed * skillCornerMult, 18.0, limit);
+            const vCorner = clamp(sAhead.targetSpeed * skillCornerMult, 17.5, limit);
             const vEntrySafe = Math.sqrt(vCorner * vCorner + 2.0 * aBrakeComfort * distAhead);
             if (vEntrySafe < limit) {
                 limit = vEntrySafe;
@@ -1175,112 +1277,145 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         racer.frameStartArcDist = surf.arcDist;
         racer.arcDist = surf.arcDist;
         racer.lateralOffset = surf.signedOffset;
+        racer.surfaceType = surf.surfaceType || 'asphalt';
 
-        // Keep stationary on grid during COUNTDOWN (subtle engine idle vibration + brake lights)
+        const isWet = gripMult < 0.92;
+        const effectiveWetGrip = isWet ? clamp(gripMult * (0.94 + (racer.persona.wetSkill - 0.90) * 0.55), 0.58, 0.98) : gripMult;
+
+        // Keep stationary on grid during COUNTDOWN (subtle engine idle rev vibration + launch readiness)
         if (racePhase === RACE_PHASES.COUNTDOWN) {
             racer.speed = 0.0;
             racer.speedMs = 0.0;
             racer.speedKmh = 0;
             racer.vx = 0.0;
             racer.vz = 0.0;
-            racer.braking = 0.65;
+            racer.braking = 0.72;
+            racer.throttle = 0.35;
             racer.steerAngle = 0.0;
-            const idleVib = Math.sin((countdownElapsed * 52.0) + racer.index * 1.9) * 0.0022;
+            racer.brakeTemp = 0.0;
+            racer.draftFactor = 0.0;
+            racer.slipAngle = 0.0;
+            racer.isSliding = false;
+            updateVirtualGearbox(racer, dt, 0.0);
+            const idleVib = Math.sin((countdownElapsed * 56.0) + racer.index * 1.9) * 0.0024;
             racer.root.position.set(racer.x, surf.groundY, racer.z);
             racer.root.rotation.set(0, racer.yaw, 0);
-            racer.chassis.rotation.set(-0.004 + idleVib, 0, idleVib * 0.6);
+            racer.chassis.rotation.set(-0.005 + idleVib, 0, idleVib * 0.6);
             applyRacerLightsVisuals(racer, headlightsOn, dt);
             return;
         }
 
-        // Launch reaction timer right after LIGHTS OUT
+        // Launch reaction timer right after LIGHTS OUT (rev squat + brief launch smoke prep)
         if (racePhase === RACE_PHASES.RACING && racer.launchReactionTimer > 0) {
             racer.launchReactionTimer = Math.max(0, racer.launchReactionTimer - dt);
-            racer.braking = 0.25;
+            racer.braking = 0.18;
+            racer.throttle = 0.85;
+            updateVirtualGearbox(racer, dt, 0.0);
+            racer.chassis.rotation.set(0.010, 0, 0);
             applyRacerLightsVisuals(racer, headlightsOn, dt);
             return;
         }
 
-        // 1. Base racing-line target speed with lookahead corner braking
-        let desiredSpeed = computeLookaheadTargetSpeed(racer, surf.sampleIndex, gripMult);
+        // Timers for committed overtaking & FIA One-Move defending
+        if (racer.passHoldTimer > 0) racer.passHoldTimer = Math.max(0, racer.passHoldTimer - dt);
+        if (racer.defendTimer > 0) racer.defendTimer = Math.max(0, racer.defendTimer - dt);
+        if (racer.defendCooldown > 0) racer.defendCooldown = Math.max(0, racer.defendCooldown - dt);
 
-        // Gentle off-track recovery speed moderation
-        if (Math.abs(surf.signedOffset) > CIRCUIT_CONSTANTS.HALF_TRACK_WIDTH + 0.6) {
-            desiredSpeed = Math.min(desiredSpeed, 34.0);
-        }
-
-        // 2. Dynamic Overtaking & Traffic Awareness (check all other AI cars + Player)
-        let targetOvertake = 0.0;
-        let sideYield = 0.0;
+        // 1. Tactical Traffic Scan: Nearest Obstacle, Committed Overtaking Corridor,
+        //    Slipstream Tow, Dirty Air, Blind-Spot Overlap & FIA One-Move Defense
+        let nearestThreatDs = Infinity;
+        let nearestThreatOff = 0.0;
+        let nearestThreatSpd = racer.topSpeed;
         let closestBlockingDist = Infinity;
-        let closestBlockingSpeed = desiredSpeed;
+        let closestBlockingSpeed = racer.topSpeed;
+        let maxDraft = 0.0;
+        let dirtyAir = 0.0;
+        let overlapLeftLimit = -5.65;
+        let overlapRightLimit = 5.65;
+        let sideYield = 0.0;
+        let chaserThreat = false;
+        let chaserOff = 0.0;
+        let chaserDs = -999.0;
 
-        const checkTrafficCar = (otherX, otherZ, otherArc, otherOffset, otherSpeed, otherRadius) => {
+        const baseRacingOff = surf.racingOffset + racer.preferredOffset * 0.28;
+        const absCurv = Math.abs(surf.curvature || 0.0);
+
+        const evaluateCar = (otherX, otherZ, otherArc, otherOffset, otherSpeed, otherRadius) => {
             const ds = signedArcDelta(racer.arcDist, otherArc);
             const dd = otherOffset - racer.lateralOffset;
+            const absDd = Math.abs(dd);
             const dist2D = Math.hypot(otherX - racer.x, otherZ - racer.z);
 
-            // Car ahead in same lane or close proximity
-            if (ds > 0.2 && ds < 34.0) {
-                const latOverlap = Math.abs(dd) < 3.15;
-                if (latOverlap) {
-                    const closingSpeed = racer.speed - otherSpeed;
-                    if (closingSpeed > -1.5 || ds < 16.0) {
-                        // Pick open passing lane staying comfortably inside asphalt margins [-5.5 .. +5.5]
-                        const spaceLeft = (otherOffset - (-5.8));
-                        const spaceRight = (5.8 - otherOffset);
-                        let passSign;
-                        if (Math.abs(dd) > 0.35) {
-                            passSign = dd > 0 ? -1.0 : 1.0;
-                            if (passSign < 0 && spaceLeft < 2.6 && spaceRight >= 2.6) passSign = 1.0;
-                            if (passSign > 0 && spaceRight < 2.6 && spaceLeft >= 2.6) passSign = -1.0;
-                        } else {
-                            passSign = spaceLeft >= spaceRight ? -1.0 : 1.0;
-                        }
-                        const passWidth = 3.1 + racer.aggression * 0.85;
-                        const candidateOffset = clamp(otherOffset + passSign * passWidth, -5.6, 5.6) - (surf.racingOffset + racer.preferredOffset * 0.35);
-                        if (Math.abs(candidateOffset) > Math.abs(targetOvertake)) {
-                            targetOvertake = candidateOffset;
-                        }
-                    }
-
-                    // Follow/brake envelope so AI never rams rear bumper of slower car!
-                    const safeHeadway = 5.4 + Math.max(0, racer.speed * 0.16);
-                    if (Math.abs(dd) < 2.35 && ds < safeHeadway + 4.0) {
-                        if (ds < closestBlockingDist) {
-                            closestBlockingDist = ds;
-                            closestBlockingSpeed = otherSpeed;
-                        }
-                    }
+            // A) Aerodynamic Slipstream Tow & High-Speed Corner Dirty Air
+            if (ds > 4.2 && ds < 34.0 && absDd < 2.05) {
+                const latAlign = 1.0 - clamp(absDd / 2.05, 0.0, 1.0);
+                const distAlign = 1.0 - Math.abs(ds - 15.0) / 19.0;
+                const tow = clamp(latAlign * clamp(distAlign, 0.0, 1.0), 0.0, 1.0);
+                if (tow > maxDraft) maxDraft = tow;
+                if (absCurv > 0.008 && ds < 22.0) {
+                    dirtyAir = Math.max(dirtyAir, tow * clamp((absCurv - 0.008) / 0.015, 0.0, 1.0));
                 }
             }
 
-            // Side-by-side clean racing room
-            if (Math.abs(ds) < 6.0 && dist2D < 4.2 && Math.abs(dd) < 2.75) {
-                const pushDir = racer.lateralOffset >= otherOffset ? 1.0 : -1.0;
-                const pen = 2.75 - Math.abs(dd);
-                sideYield += pushDir * clamp(pen * 1.15, 0.0, 2.2);
+            // B) Forward Threat for Committed Overtaking (pick NEAREST blocking car!)
+            if (ds > 0.2 && ds < 38.0 && absDd < 3.10) {
+                const closingSpeed = racer.speed - otherSpeed;
+                if ((closingSpeed > -2.0 || ds < 17.5) && ds < nearestThreatDs) {
+                    nearestThreatDs = ds;
+                    nearestThreatOff = otherOffset;
+                    nearestThreatSpd = otherSpeed;
+                }
+                const safeHeadway = 5.6 + Math.max(0, racer.speed * 0.16);
+                if (absDd < 2.25 && ds < safeHeadway + 4.4 && ds < closestBlockingDist) {
+                    closestBlockingDist = ds;
+                    closestBlockingSpeed = otherSpeed;
+                }
             }
 
-            // Emergency close-range braking if directly overlapping ahead
-            if (ds > 0.0 && ds < (racer.radius + otherRadius + 3.2) && Math.abs(dd) < 2.2) {
-                closestBlockingDist = Math.min(closestBlockingDist, ds);
-                closestBlockingSpeed = Math.min(closestBlockingSpeed, otherSpeed * 0.85);
+            // C) Blind-Spot / Side-by-Side Overlap Protection (never chop across overlapping car!)
+            if (Math.abs(ds) < 5.8 && dist2D < 4.5 && absDd < 3.15) {
+                const minGap = 2.68;
+                if (dd < 0) {
+                    // Other car is on our LEFT (-offset): forbid drifting left past otherOffset + minGap
+                    overlapLeftLimit = Math.max(overlapLeftLimit, otherOffset + minGap);
+                    if (absDd < minGap) sideYield += clamp((minGap - absDd) * 1.15, 0.0, 2.0);
+                } else {
+                    // Other car is on our RIGHT (+offset): forbid drifting right past otherOffset - minGap
+                    overlapRightLimit = Math.min(overlapRightLimit, otherOffset - minGap);
+                    if (absDd < minGap) sideYield -= clamp((minGap - absDd) * 1.15, 0.0, 2.0);
+                }
+            }
+
+            // D) Emergency close-range braking if directly overlapping front bumper
+            if (ds > 0.0 && ds < (racer.radius + otherRadius + 3.0) && absDd < 2.15) {
+                if (ds < closestBlockingDist) {
+                    closestBlockingDist = ds;
+                    closestBlockingSpeed = Math.min(otherSpeed * 0.85, Math.max(0, otherSpeed - 2.0));
+                }
+            }
+
+            // E) Rear Chaser Detection for FIA "One Defensive Move" Rule
+            if (ds < -2.6 && ds > -19.0 && (otherSpeed > racer.speed + 1.4 || ds > -9.0) && absDd < 3.8) {
+                if (ds > chaserDs) {
+                    chaserThreat = true;
+                    chaserDs = ds;
+                    chaserOff = otherOffset;
+                }
             }
         };
 
-        for (let j = 0; j < racers.length; j++) {
+        for (let j = 0; j < activeRacerCount; j++) {
             const other = racers[j];
             if (other === racer) continue;
-            checkTrafficCar(other.x, other.z, other.arcDist, other.lateralOffset, other.speed, other.radius);
+            evaluateCar(other.x, other.z, other.arcDist, other.lateralOffset, other.speed, other.radius);
         }
 
         if (playerState && typeof playerState.x === 'number' && typeof playerState.z === 'number' && !playerState.isWalking) {
             const pSurf = queryTrackSurface(playerState.x, playerState.z, _playerSurfScratch);
             const pSpeed = typeof playerState.speed === 'number'
                 ? Math.abs(playerState.speed)
-                : (typeof playerState.vx === 'number' ? Math.abs(playerState.vx) : 0.0);
-            checkTrafficCar(
+                : (typeof playerState.vx === 'number' ? Math.hypot(playerState.vx, playerState.vy || 0) : 0.0);
+            evaluateCar(
                 playerState.x,
                 playerState.z,
                 pSurf.arcDist,
@@ -1290,20 +1425,93 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             );
         }
 
-        // Apply traffic braking cap if blocked ahead
-        if (closestBlockingDist < 12.0) {
-            const gapRatio = clamp((closestBlockingDist - 4.8) / 7.2, 0.0, 1.0);
-            const safeTrafficSpeed = Math.max(0.0, closestBlockingSpeed * (0.72 + 0.28 * gapRatio));
+        racer.draftFactor += (maxDraft - racer.draftFactor) * expAlpha(4.5, dt);
+
+        // 2. Overtaking Corridor Commitment (zero erratic left/right weaving!)
+        let desiredAbsOffset = baseRacingOff;
+        const marginLimit = 5.45;
+        if (nearestThreatDs < 38.0) {
+            const spaceLeft = nearestThreatOff - (-marginLimit);
+            const spaceRight = marginLimit - nearestThreatOff;
+            if (racer.passHoldTimer <= 0 || racer.passSide === 0) {
+                // Commit to side with cleaner gap (favor inside line approaching corner!)
+                const sCornerAhead = TRACK_SAMPLES[(surf.sampleIndex + 36) % SAMPLE_COUNT];
+                const insideBias = (sCornerAhead.curvature || 0) > 0.005 ? 0.65 : ((sCornerAhead.curvature || 0) < -0.005 ? -0.65 : 0.0);
+                const dd = nearestThreatOff - racer.lateralOffset;
+                let pickSide;
+                if (Math.abs(dd) > 0.45) {
+                    pickSide = dd > 0 ? -1 : 1;
+                    if (pickSide < 0 && spaceLeft < 2.65 && spaceRight >= 2.65) pickSide = 1;
+                    if (pickSide > 0 && spaceRight < 2.65 && spaceLeft >= 2.65) pickSide = -1;
+                } else {
+                    pickSide = (spaceLeft - insideBias) >= (spaceRight + insideBias) ? -1 : 1;
+                }
+                racer.passSide = pickSide;
+                racer.passHoldTimer = 0.85 + (1.0 - racer.aggression) * 0.45;
+            }
+            const passGap = 3.05 + racer.aggression * 0.55;
+            desiredAbsOffset = clamp(nearestThreatOff + racer.passSide * passGap, -marginLimit, marginLimit);
+        } else {
+            if (racer.passHoldTimer <= 0) racer.passSide = 0;
+            // FIA One-Move Defensive Line when leading against a closing attacker (no overlap yet!)
+            if (racer.defendTimer > 0 && racer.defendSide !== 0) {
+                desiredAbsOffset = clamp(baseRacingOff + racer.defendSide * 1.95, -marginLimit, marginLimit);
+            } else if (
+                chaserThreat &&
+                racer.defendCooldown <= 0 &&
+                overlapLeftLimit <= -5.0 &&
+                overlapRightLimit >= 5.0 &&
+                racer.speed > 26.0 &&
+                racer.persona.defendTendency > 0.42
+            ) {
+                const sCornerAhead = TRACK_SAMPLES[(surf.sampleIndex + 40) % SAMPLE_COUNT];
+                const insideDir = (sCornerAhead.curvature || 0) >= 0 ? 1 : -1;
+                racer.defendSide = (Math.abs(sCornerAhead.curvature || 0) > 0.004)
+                    ? insideDir
+                    : (chaserOff >= racer.lateralOffset ? 1 : -1);
+                racer.defendTimer = 2.0;
+                racer.defendCooldown = 6.5;
+                desiredAbsOffset = clamp(baseRacingOff + racer.defendSide * 1.95, -marginLimit, marginLimit);
+            }
+        }
+
+        // Enforce blind-spot room bounds cleanly (if boxed between two cars, stay centered between them)
+        if (overlapLeftLimit <= overlapRightLimit) {
+            desiredAbsOffset = clamp(desiredAbsOffset + sideYield * 0.45, overlapLeftLimit, overlapRightLimit);
+        } else {
+            desiredAbsOffset = 0.5 * (overlapLeftLimit + overlapRightLimit);
+        }
+
+        const targetOffsetDelta = desiredAbsOffset - baseRacingOff;
+        racer.overtakeOffset += (targetOffsetDelta - racer.overtakeOffset) * expAlpha(4.2, dt);
+
+        // 3. Base Curvature Lookahead Speed + Slipstream Tow + Traffic Envelope
+        let desiredSpeed = computeLookaheadTargetSpeed(racer, surf.sampleIndex, gripMult, effectiveWetGrip, dirtyAir);
+
+        // Slipstream straight-line top-speed boost (subtle realistic tow, zero rubber-banding!)
+        const towTopMult = 1.0 + racer.draftFactor * 0.038 * racer.persona.draftGain * (1.0 - dirtyAir * 0.6);
+        const effTopSpeed = racer.topSpeed * towTopMult;
+        if (racer.draftFactor > 0.05 && absCurv < 0.008 && !racer.finished && racePhase === RACE_PHASES.RACING) {
+            desiredSpeed = Math.min(effTopSpeed, desiredSpeed * towTopMult);
+        }
+
+        // Off-track recovery moderation (gravel/grass scrub!)
+        if (Math.abs(surf.signedOffset) > CIRCUIT_CONSTANTS.HALF_TRACK_WIDTH + 0.6) {
+            desiredSpeed = Math.min(desiredSpeed, 30.0);
+        }
+
+        // Traffic braking cap (avoid ramming bumper while waiting to clear lane)
+        if (closestBlockingDist < 12.5) {
+            const gapRatio = clamp((closestBlockingDist - 5.0) / 7.5, 0.0, 1.0);
+            const safeTrafficSpeed = Math.max(0.0, closestBlockingSpeed * (0.74 + 0.26 * gapRatio));
             desiredSpeed = Math.min(desiredSpeed, safeTrafficSpeed);
         }
 
-        racer.overtakeOffset += (targetOvertake + sideYield - racer.overtakeOffset) * expAlpha(4.8, dt);
-
-        // 3. Lookahead Steering Point along Circuit Racing Line
+        // 4. Lookahead Steering Point along Circuit Racing Line
         const lookSamples = clamp(Math.round(9 + racer.speed * 0.34), 9, 32);
         const sTarget = TRACK_SAMPLES[(surf.sampleIndex + lookSamples) % SAMPLE_COUNT];
-        const baseOffset = sTarget.racingOffset + racer.preferredOffset * 0.35;
-        const clampedOffset = clamp(baseOffset + racer.overtakeOffset, -5.8, 5.8);
+        const targetBaseOff = sTarget.racingOffset + racer.preferredOffset * 0.28;
+        const clampedOffset = clamp(targetBaseOff + racer.overtakeOffset, -5.65, 5.65);
 
         const targetX = sTarget.position.x + sTarget.binormal.x * clampedOffset;
         const targetZ = sTarget.position.z + sTarget.binormal.z * clampedOffset;
@@ -1314,15 +1522,15 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         const yawErr = wrapAngle(desiredYaw - racer.yaw);
 
         const speedSteerCap = clamp(CIRCUIT_CONSTANTS.MAX_STEER / (1.0 + Math.pow((racer.speed * 3.6) / 60.0, 1.15)), 0.055, CIRCUIT_CONSTANTS.MAX_STEER);
-        const targetSteer = clamp(yawErr * 1.15, -speedSteerCap, speedSteerCap);
-        racer.steerAngle += (targetSteer - racer.steerAngle) * expAlpha(12.0, dt);
+        const targetSteer = clamp(yawErr * 1.18, -speedSteerCap, speedSteerCap);
+        racer.steerAngle += (targetSteer - racer.steerAngle) * expAlpha(12.5, dt);
 
         // Smooth physical yaw tracking with strong GT3 front-end grip authority
-        const maxPhysYawRate = (1.72 * gripMult * GRAVITY) / Math.max(3.5, racer.speed);
-        const desiredYawRate = clamp(yawErr * 5.2, -maxPhysYawRate, maxPhysYawRate);
+        const maxPhysYawRate = (1.74 * effectiveWetGrip * GRAVITY) / Math.max(3.5, racer.speed);
+        const desiredYawRate = clamp(yawErr * 5.3, -maxPhysYawRate, maxPhysYawRate);
         racer.yaw = wrapAngle(racer.yaw + desiredYawRate * dt);
 
-        // 4. Longitudinal Throttle / Braking Acceleration Solver
+        // 5. Longitudinal Throttle / Braking Acceleration Solver
         const speedErr = desiredSpeed - racer.speed;
         const prevSpeed = racer.speed;
         let ax = 0.0;
@@ -1331,23 +1539,23 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             const throttleCmd = clamp(speedErr / 4.0, 0.14, 1.0);
             racer.throttle = throttleCmd;
             racer.braking = 0.0;
-            // Realistic GT3 acceleration curve: ~10.6 m/s^2 low speed tapering smoothly at >250 km/h
-            const speedNorm = racer.speed / 95.0;
-            const maxAccel = (10.6 * (1.0 - 0.68 * speedNorm * speedNorm)) * (0.75 + 0.25 * gripMult);
-            ax = throttleCmd * Math.max(1.8, maxAccel);
-        } else if (speedErr < -0.6) {
-            const brakeCmd = clamp((-speedErr - 0.5) / 5.0, 0.08, 1.0);
+            const speedNorm = racer.speed / 97.0;
+            const draftAccelMult = 1.0 + racer.draftFactor * 0.14;
+            const maxAccel = (11.1 * (1.0 - 0.66 * speedNorm * speedNorm)) * (0.76 + 0.24 * effectiveWetGrip) * draftAccelMult;
+            ax = throttleCmd * Math.max(2.0, maxAccel);
+        } else if (speedErr < -0.55) {
+            const brakeCmd = clamp((-speedErr - 0.45) / 4.8, 0.08, 1.0);
             racer.throttle = 0.0;
             racer.braking = brakeCmd;
-            const maxDecel = 15.8 * gripMult;
+            const maxDecel = 16.4 * effectiveWetGrip;
             ax = -brakeCmd * maxDecel;
         } else {
-            racer.throttle = 0.15;
+            racer.throttle = 0.18;
             racer.braking = 0.0;
-            ax = speedErr * 1.2;
+            ax = speedErr * 1.25;
         }
 
-        racer.speed = clamp(racer.speed + ax * dt, 0.0, racer.topSpeed);
+        racer.speed = clamp(racer.speed + ax * dt, 0.0, effTopSpeed);
         racer.speedMs = racer.speed;
         racer.speedKmh = Math.round(racer.speed * 3.6);
 
@@ -1359,12 +1567,21 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         racer.x += racer.vx * dt;
         racer.z += racer.vz * dt;
 
-        // 5. Update chassis dynamics visuals (wheel spin, front steer, brake dive, body roll)
+        // 6. Virtual Gearbox, Thermal Brake Rotor Glow, Tire Slide Telemetry & Dynamics
+        updateVirtualGearbox(racer, dt, prevSpeed);
+
+        const brakeHeatGen = racer.braking * clamp(racer.speedKmh / 135.0, 0.0, 1.6) * 1.45;
+        racer.brakeTemp = clamp(racer.brakeTemp + brakeHeatGen * dt, 0.0, 1.0);
+        racer.brakeTemp *= Math.exp(-0.52 * dt);
+
         racer.wheelRoll -= (racer.speed * dt) / VEHICLE_SPECS.wheelRadius;
         const lonG = ((racer.speed - prevSpeed) / Math.max(0.001, dt)) / GRAVITY;
         const latG = (racer.speed * desiredYawRate) / GRAVITY;
-        const targetSuspPitch = clamp(lonG * 0.026, -0.042, 0.032);
-        const targetSuspRoll = clamp(-latG * 0.030, -0.050, 0.050);
+        racer.slipAngle = clamp(latG * 0.085 + (Math.abs(surf.signedOffset) > CIRCUIT_CONSTANTS.HALF_TRACK_WIDTH ? 0.16 : 0.0), -0.35, 0.35);
+        racer.isSliding = (Math.abs(latG) > 1.22 && racer.speed > 24.0) || (racer.braking > 0.78 && racer.speed > 34.0 && Math.abs(yawErr) > 0.10);
+
+        const targetSuspPitch = clamp(lonG * 0.028, -0.044, 0.034);
+        const targetSuspRoll = clamp(-latG * 0.031, -0.052, 0.052);
         racer.suspPitch += (targetSuspPitch - racer.suspPitch) * expAlpha(12.0, dt);
         racer.suspRoll += (targetSuspRoll - racer.suspRoll) * expAlpha(12.0, dt);
 
@@ -1395,8 +1612,13 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
                     const relVz = b.vz - a.vz;
                     const relVn = relVx * nx + relVz * nz;
                     if (relVn < 0) {
-                        a.speed *= 0.94;
-                        b.speed *= 0.94;
+                        // Gentle scrub for light side door rubs vs firm scrub for nose-to-tail bumps
+                        const fAx = -Math.sin(a.yaw);
+                        const fAz = -Math.cos(a.yaw);
+                        const alignment = Math.abs(nx * fAx + nz * fAz);
+                        const scrub = alignment < 0.45 ? 0.985 : 0.94;
+                        a.speed *= scrub;
+                        b.speed *= scrub;
                     }
                 }
             }
@@ -1429,7 +1651,14 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
                     const pen = minDist - dist;
                     r.x += nx * pen;
                     r.z += nz * pen;
-                    r.speed *= 0.90;
+                    const rfX = -Math.sin(r.yaw);
+                    const rfZ = -Math.cos(r.yaw);
+                    const impactHeadOn = Math.abs(nx * rfX + nz * rfZ);
+                    r.speed *= (impactHeadOn < 0.45 ? 0.982 : 0.90);
+                    // Re-clamp immediately against static walls so player cannot shove AI past Armco!
+                    r.posScratch.x = r.x; r.posScratch.y = r.y; r.posScratch.z = r.z;
+                    resolveObstacleCollision(r.posScratch, r.radius, true, null, _colScratch);
+                    r.x = r.posScratch.x; r.z = r.posScratch.z;
                 }
             }
 
