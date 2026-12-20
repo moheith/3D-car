@@ -15,6 +15,7 @@
  */
 
 import {
+    GRAVITY,
     CIRCUIT_CONSTANTS,
     VEHICLE_SPECS,
     WEATHER_PRESETS,
@@ -25,8 +26,8 @@ import {
     SIM_EVENTS,
     SimBus
 } from './contracts.js';
+import { clamp, expAlpha } from './core/math.js';
 
-const GRAVITY = 9.81;
 const BASE_CRR = 0.015;
 const REVERSE_RATIO = 3.25;
 const DRIVETRAIN_EFF = 0.90;
@@ -46,14 +47,6 @@ const SURFACE_PROPS = Object.freeze({
     grass:   Object.freeze({ grip: 0.65, rollMult: 6.50, viscousDrag: 1.35 }),
     gravel:  Object.freeze({ grip: 0.58, rollMult: 13.5, viscousDrag: 3.40 })
 });
-
-function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-}
-
-function expAlpha(rate, dt) {
-    return 1.0 - Math.exp(-rate * dt);
-}
 
 function applyDeadzone(val, dz = 0.08) {
     const absV = Math.abs(val);
@@ -690,12 +683,10 @@ export function createVehiclePhysics(simBus = SimBus) {
                 state.absActive = true;
                 absPulsePhase += h * 55.0;
                 const absPulse = 0.92 + 0.06 * Math.sin(absPulsePhase);
-                const modulated = brakeLimit * absPulse;
                 const lockRatio = (1.0 - mode.abs) * clamp((brakeMag - brakeLimit) / Math.max(1000.0, brakeLimit), 0.0, 1.0);
                 brakeMag = brakeLimit * absPulse * (1.0 - 0.14 * lockRatio);
                 // Partial wheel lockup reduces front cornering authority when ABS authority is low
                 Fy_front *= Math.max(0.45, 1.0 - 0.50 * lockRatio);
-                void modulated;
             }
             const smoothSignVx = Math.tanh(state.vx * 6.0);
             const Fx_brake = (vAbs > 0.05 && brakeMag > 0) ? -smoothSignVx * brakeMag : 0.0;

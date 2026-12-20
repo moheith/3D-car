@@ -14,9 +14,6 @@
  */
 
 import * as THREE from '../lib/three.module.min.js';
-import { GLTFLoader } from '../lib/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from '../lib/addons/loaders/DRACOLoader.js';
-import { MeshoptDecoder } from '../lib/addons/libs/meshopt_decoder.module.js';
 import {
     CIRCUIT_CONSTANTS,
     VEHICLE_SPECS,
@@ -25,21 +22,11 @@ import {
     SIM_EVENTS,
     SimBus
 } from './contracts.js';
+import { clamp, wrapAngle } from './core/math.js';
+import { createSharedGLTFLoader, loadGltfSource } from './core/assets.js';
 
 const HEAD_NODE_REGEX = /head|hair|eye|teeth|sunglasses|helmet|visor|balaclava/i;
-const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const LOCAL_Y_AXIS = new THREE.Vector3(0, 1, 0);
-
-function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-}
-
-function wrapAngle(a) {
-    let x = a;
-    while (x > Math.PI) x -= Math.PI * 2;
-    while (x < -Math.PI) x += Math.PI * 2;
-    return x;
-}
 
 /**
  * Resolves solid 2D oriented bounding-box pushout for the player car against a circle.
@@ -188,15 +175,15 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
     const _handLocalUp = new THREE.Vector3();
     const _handWheelTargetQ = new THREE.Quaternion();
 
-    function applyChassisDelta(bone, rx, ry, rz) {
+    function applyChassisDelta(bone, rx, ry, rz, driverWorldQuat) {
         if (!bone || !restQuats[bone.name]) return;
         bone.quaternion.copy(restQuats[bone.name]);
         if (bone.parent) bone.parent.updateMatrixWorld(true);
         bone.getWorldQuaternion(_parentWorldQ);
         _eulerTmp.set(rx, ry, rz, 'YXZ');
         _deltaQ.setFromEuler(_eulerTmp);
-        _parentInvQ.copy(_worldQ).invert();
-        _swingQ.copy(_worldQ).multiply(_deltaQ).multiply(_parentInvQ);
+        _parentInvQ.copy(driverWorldQuat).invert();
+        _swingQ.copy(driverWorldQuat).multiply(_deltaQ).multiply(_parentInvQ);
         _parentWorldQ.premultiply(_swingQ);
         if (bone.parent) {
             bone.parent.getWorldQuaternion(_parentInvQ).invert();
@@ -222,47 +209,6 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
     // ------------------------------------------------------------------------
     // 2. GLTF WIRE HELPERS
     // ------------------------------------------------------------------------
-    function makeLoader() {
-        const loader = new GLTFLoader();
-        if (typeof DRACOLoader === 'function') {
-            const draco = new DRACOLoader();
-            draco.setDecoderPath('lib/addons/libs/draco/');
-            loader.setDRACOLoader(draco);
-        }
-        if (MeshoptDecoder) {
-            loader.setMeshoptDecoder(MeshoptDecoder);
-        }
-        return loader;
-    }
-
-    async function loadSource(loader, source) {
-        if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
-            const buf = source instanceof ArrayBuffer
-                ? source
-                : source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
-            return loader.parseAsync(buf, '');
-        }
-        return loader.loadAsync(source);
-    }
-
-    function applyDriverSpaceTilt(bone, axisX, axisY, axisZ, angleRad) {
-        if (!bone) return;
-        if (bone.parent) bone.parent.updateMatrixWorld(true);
-        bone.updateMatrixWorld(true);
-        seatedDriver.getWorldQuaternion(_worldQ);
-        _tmpVecA.set(axisX, axisY, axisZ).normalize().applyQuaternion(_worldQ);
-        _deltaQ.setFromAxisAngle(_tmpVecA, angleRad);
-        bone.getWorldQuaternion(_parentWorldQ);
-        _parentWorldQ.premultiply(_deltaQ);
-        if (bone.parent) {
-            bone.parent.getWorldQuaternion(_parentInvQ).invert();
-            bone.quaternion.copy(_parentInvQ).multiply(_parentWorldQ);
-        } else {
-            bone.quaternion.copy(_parentWorldQ);
-        }
-        bone.updateMatrixWorld(true);
-    }
-
     function wireSeatedDriver(gltf) {
         if (seatedModel) seatedDriver.remove(seatedModel);
         headNodes.length = 0;
@@ -280,7 +226,6 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
             'LeftShoulder', 'LeftArm', 'LeftForeArm', 'LeftHand',
             'RightShoulder', 'RightArm', 'RightForeArm', 'RightHand'
         ];
-        const fingerMap = {};
 
         seatedModel.traverse((node) => {
             if (node.isMesh) {
@@ -294,20 +239,14 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
                     headNodes.push(node);
                 }
             }
-            if (node.isBone) {
-                if (wantedBones.includes(node.name)) {
-                    bones[node.name] = node;
-                    restQuats[node.name] = node.quaternion.clone();
-                }
-                if (/^(Left|Right)Hand(Thumb|Index|Middle|Ring|Pinky)[1-3]$/.test(node.name)) {
-                    fingerMap[node.name] = node;
-                }
+            if (node.isBone && wantedBones.includes(node.name)) {
+                bones[node.name] = node;
+                restQuats[node.name] = node.quaternion.clone();
             }
         });
 
         // Finger & thumb grip curls are baked directly around the exact apex_gt_master.glb
         // steering_leather rim tube in Blender (build_characters.py) — do NOT double-curl here!
-        void fingerMap;
 
         // Compute exact bone segment lengths from GLB rig
         if (bones.LeftForeArm) armLengths.L1 = Math.max(0.15, bones.LeftForeArm.position.length());
@@ -390,13 +329,13 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
      * @param {{ seated?: string|ArrayBuffer, walker?: string|ArrayBuffer }} [sources={}]
      */
     async function load(sources = {}) {
-        const loader = makeLoader();
+        const loader = createSharedGLTFLoader();
         const seatedSrc = sources.seated || 'driver_seated.glb';
         const walkerSrc = sources.walker || 'Character_Human.glb';
 
         const [seatedGltf, walkerGltf] = await Promise.all([
-            loadSource(loader, seatedSrc),
-            loadSource(loader, walkerSrc)
+            loadGltfSource(loader, seatedSrc),
+            loadGltfSource(loader, walkerSrc)
         ]);
 
         wireSeatedDriver(seatedGltf);
@@ -545,11 +484,11 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
         seatedDriver.getWorldQuaternion(_worldQ);
 
         // Note: in Three.js -Z forward, rotating -X pitches forward toward windshield/wheel!
-        applyChassisDelta(bones.Spine,   -0.068 - throttlePress * 0.35, 0, leanRoll * 0.35);
-        applyChassisDelta(bones.Spine1,  -0.068 - throttlePress * 0.35, 0, leanRoll * 0.35);
-        applyChassisDelta(bones.Spine2,  -0.055 - throttlePress * 0.30, smoothSteer * 0.14, leanRoll * 0.35);
-        applyChassisDelta(bones.Neck,    0.075, smoothSteer * 0.20, leanRoll * 0.20);
-        applyChassisDelta(bones.Head,    0.055, smoothSteer * 0.16, leanRoll * 0.20);
+        applyChassisDelta(bones.Spine,   -0.068 - throttlePress * 0.35, 0, leanRoll * 0.35, _worldQ);
+        applyChassisDelta(bones.Spine1,  -0.068 - throttlePress * 0.35, 0, leanRoll * 0.35, _worldQ);
+        applyChassisDelta(bones.Spine2,  -0.055 - throttlePress * 0.30, smoothSteer * 0.14, leanRoll * 0.35, _worldQ);
+        applyChassisDelta(bones.Neck,    0.075, smoothSteer * 0.20, leanRoll * 0.20, _worldQ);
+        applyChassisDelta(bones.Head,    0.055, smoothSteer * 0.16, leanRoll * 0.20, _worldQ);
 
         // 2. Compute Exact 9 & 3 O'Clock Steering Rim Wrist Targets in seatedDriver Local Frame
         // Matches entities.js steeringWheel rotation: swBaseQuat * Quat(LOCAL_Y, -steerAngle * STEER_VISUAL_SCALE)
@@ -565,8 +504,8 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
         const wheelTurnFrac = clamp(smoothSteer / CIRCUIT_CONSTANTS.MAX_STEER, -1.0, 1.0);
         const leftProtract = 0.16 + clamp(-wheelTurnFrac, 0.0, 1.0) * 0.34;
         const rightProtract = 0.16 + clamp(wheelTurnFrac, 0.0, 1.0) * 0.34;
-        applyChassisDelta(bones.LeftShoulder, 0.0, -leftProtract, -0.05 * clamp(-wheelTurnFrac, 0.0, 1.0));
-        applyChassisDelta(bones.RightShoulder, 0.0, rightProtract, 0.05 * clamp(wheelTurnFrac, 0.0, 1.0));
+        applyChassisDelta(bones.LeftShoulder, 0.0, -leftProtract, -0.05 * clamp(-wheelTurnFrac, 0.0, 1.0), _worldQ);
+        applyChassisDelta(bones.RightShoulder, 0.0, rightProtract, 0.05 * clamp(wheelTurnFrac, 0.0, 1.0), _worldQ);
 
         // Symmetric wide & low ergonomic elbow poles around driver centerline (X = -0.346)
         _poleL.set(-0.75, 0.16, 0.04);

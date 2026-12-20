@@ -11,9 +11,6 @@
  */
 
 import * as THREE from '../lib/three.module.min.js';
-import { GLTFLoader } from '../lib/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from '../lib/addons/loaders/DRACOLoader.js';
-import { MeshoptDecoder } from '../lib/addons/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from '../lib/addons/utils/BufferGeometryUtils.js';
 import {
     CIRCUIT_CONSTANTS,
@@ -24,12 +21,10 @@ import {
     SIM_EVENTS,
     SimBus
 } from './contracts.js';
+import { clamp, formatLapTime } from './core/math.js';
+import { isBrowserDomAvailable, loadTextureSafe, createSharedGLTFLoader, loadGltfSource, makeFallbackTex } from './core/assets.js';
 
 const LOCAL_Y_AXIS = new THREE.Vector3(0, 1, 0);
-
-function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-}
 
 function createCanvasSurface(width, height) {
     if (typeof document === 'undefined') return null;
@@ -63,43 +58,6 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
     ctx.lineTo(x, y + rad);
     ctx.quadraticCurveTo(x, y, x + rad, y);
     ctx.closePath();
-}
-
-function formatLapTime(ms) {
-    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '--:--.--';
-    const totalCs = Math.floor(ms / 10);
-    const cs = totalCs % 100;
-    const totalSec = Math.floor(totalCs / 100);
-    const sec = totalSec % 60;
-    const min = Math.floor(totalSec / 60);
-    return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
-}
-
-function isBrowserDomAvailable() {
-    return typeof document !== 'undefined' && typeof Image !== 'undefined';
-}
-
-function loadTextureSafe(texLoader, url, opts = {}) {
-    let tex;
-    if (isBrowserDomAvailable() && texLoader) {
-        tex = texLoader.load(url);
-    } else {
-        const data = new Uint8Array([128, 128, 128, 255]);
-        tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
-        tex.needsUpdate = true;
-    }
-    if (opts.srgb) tex.colorSpace = THREE.SRGBColorSpace;
-    if (opts.wrapRepeat) {
-        tex.wrapS = THREE.RepeatWrapping;
-        tex.wrapT = THREE.RepeatWrapping;
-    }
-    if (opts.repeatX !== undefined && opts.repeatY !== undefined) {
-        tex.repeat.set(opts.repeatX, opts.repeatY);
-    }
-    if (typeof opts.anisotropy === 'number') {
-        tex.anisotropy = opts.anisotropy;
-    }
-    return tex;
 }
 
 export const CAR_PAINT_PRESETS = Object.freeze({
@@ -184,10 +142,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
     // Grounded Baked AO Contact Shadow anchored on carRoot (road-slope aligned, zero suspension bounce!)
     function createGroundedContactShadowTex() {
         if (!isBrowserDomAvailable()) {
-            const data = new Uint8Array([0, 0, 0, 224]);
-            const dt = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
-            dt.needsUpdate = true;
-            return dt;
+            return makeFallbackTex(0, 0, 0, 224);
         }
         const cvs = document.createElement('canvas');
         cvs.width = 256;
@@ -1540,26 +1495,8 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
      * @param {string|ArrayBuffer} [source='apex_gt_master.glb']
      */
     async function load(source = 'apex_gt_master.glb') {
-        const loader = new GLTFLoader();
-        if (typeof DRACOLoader === 'function') {
-            const dracoLoader = new DRACOLoader();
-            dracoLoader.setDecoderPath('lib/addons/libs/draco/');
-            loader.setDRACOLoader(dracoLoader);
-        }
-        if (MeshoptDecoder) {
-            loader.setMeshoptDecoder(MeshoptDecoder);
-        }
-
-        let gltf;
-        if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
-            const buf = source instanceof ArrayBuffer
-                ? source
-                : source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
-            gltf = await loader.parseAsync(buf, '');
-        } else {
-            gltf = await loader.loadAsync(source);
-        }
-
+        const loader = createSharedGLTFLoader();
+        const gltf = await loadGltfSource(loader, source);
         wireLoadedGltf(gltf);
         return gltf;
     }

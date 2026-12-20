@@ -9,21 +9,12 @@
 
 import * as THREE from '../lib/three.module.min.js';
 import { SIM_EVENTS, SimBus, VEHICLE_SPECS } from './contracts.js';
-
-function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-}
+import { clamp } from './core/math.js';
+import { createCanvas2D, makeFallbackTex } from './core/assets.js';
 
 function createBadgeTexture(title, subtitle, bgHex = '#14171d', accentHex = '#dc2626', textHex = '#f8fafc') {
-    if (typeof document === 'undefined') {
-        const data = new Uint8Array([180, 30, 30, 255]);
-        const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
-        tex.needsUpdate = true;
-        return tex;
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 192;
+    const canvas = createCanvas2D(512, 192);
+    if (!canvas) return makeFallbackTex(180, 30, 30, 255);
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = bgHex;
     ctx.fillRect(0, 0, 512, 192);
@@ -51,15 +42,8 @@ function createBadgeTexture(title, subtitle, bgHex = '#14171d', accentHex = '#dc
 }
 
 function createWarningDecalTexture() {
-    if (typeof document === 'undefined') {
-        const data = new Uint8Array([234, 179, 8, 255]);
-        const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
-        tex.needsUpdate = true;
-        return tex;
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 128;
+    const canvas = createCanvas2D(512, 128);
+    if (!canvas) return makeFallbackTex(234, 179, 8, 255);
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#eab308';
     ctx.fillRect(0, 0, 512, 128);

@@ -11,17 +11,14 @@
  */
 
 import * as THREE from '../lib/three.module.min.js';
-import { GLTFLoader } from '../lib/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from '../lib/addons/loaders/DRACOLoader.js';
-import { MeshoptDecoder } from '../lib/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneHierarchy } from '../lib/addons/utils/SkeletonUtils.js';
 import { mergeGeometries } from '../lib/addons/utils/BufferGeometryUtils.js';
 import {
+    GRAVITY,
     CIRCUIT_CONSTANTS,
     VEHICLE_SPECS,
     TRACK_SAMPLES,
     TRACK_LENGTH,
-    RACING_LINE_WAYPOINTS,
     RIVAL_CONFIGS,
     WEATHER_PRESETS,
     SECTOR_GATES,
@@ -32,9 +29,9 @@ import {
     SIM_EVENTS,
     SimBus
 } from './contracts.js';
+import { TWO_PI, clamp, expAlpha, wrapAngle } from './core/math.js';
+import { isBrowserDomAvailable, loadTextureSafe, createSharedGLTFLoader, loadGltfSource } from './core/assets.js';
 
-const GRAVITY = 9.81;
-const TWO_PI = Math.PI * 2.0;
 const HALF_TRACK_LEN = TRACK_LENGTH * 0.5;
 const SAMPLE_COUNT = TRACK_SAMPLES.length;
 const SAMPLE_STEP_M = TRACK_LENGTH / SAMPLE_COUNT;
@@ -46,47 +43,8 @@ const RACE_PHASES = Object.freeze({
     FINISHED: 'FINISHED'
 });
 
-function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-}
-
-function expAlpha(rate, dt) {
-    return 1.0 - Math.exp(-rate * dt);
-}
-
-function wrapAngle(a) {
-    let x = a;
-    while (x > Math.PI) x -= TWO_PI;
-    while (x < -Math.PI) x += TWO_PI;
-    return x;
-}
-
 function toHexString(num) {
     return '#' + (num >>> 0).toString(16).padStart(6, '0');
-}
-
-function isBrowserDomAvailable() {
-    return typeof document !== 'undefined' && typeof Image !== 'undefined';
-}
-
-function loadTextureSafe(texLoader, url, opts = {}) {
-    let tex;
-    if (isBrowserDomAvailable() && texLoader) {
-        tex = texLoader.load(url);
-    } else {
-        const data = new Uint8Array([128, 128, 128, 255]);
-        tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
-        tex.needsUpdate = true;
-    }
-    if (opts.srgb) tex.colorSpace = THREE.SRGBColorSpace;
-    if (opts.wrapRepeat) {
-        tex.wrapS = THREE.RepeatWrapping;
-        tex.wrapT = THREE.RepeatWrapping;
-    }
-    if (opts.repeatX !== undefined && opts.repeatY !== undefined) {
-        tex.repeat.set(opts.repeatX, opts.repeatY);
-    }
-    return tex;
 }
 
 function normalizeRacePhase(raw) {
@@ -304,13 +262,6 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
     const hoodStripeGeo = new THREE.PlaneGeometry(0.24, 0.84);
     const deckStripeGeo = new THREE.PlaneGeometry(0.22, 1.14);
 
-    const PERSONAS = [
-        { wetSkill: 0.96, consistency: 0.98, brakeConf: 1.03, draftGain: 1.05, defendTendency: 0.72, helmetColor: 0xfacc15, helmetStripe: 0x0e2f7a }, // Lorenzo Vance #16
-        { wetSkill: 1.04, consistency: 0.99, brakeConf: 0.99, draftGain: 1.00, defendTendency: 0.80, helmetColor: 0xf8fafc, helmetStripe: 0xd97706 }, // Elena Rostova #7 (wet specialist!)
-        { wetSkill: 0.93, consistency: 0.94, brakeConf: 1.06, draftGain: 1.08, defendTendency: 0.58, helmetColor: 0xe5e7eb, helmetStripe: 0xdc2626 }, // Marcus Sato #88 (late braker!)
-        { wetSkill: 0.91, consistency: 0.97, brakeConf: 0.96, draftGain: 0.98, defendTendency: 0.48, helmetColor: 0xdc2626, helmetStripe: 0xf8fafc }  // Julian Mercer #23 (smooth clean racer)
-    ];
-
     function createNumberPlateTexture(number, bgHex, accentHex, textHex = '#0f172a') {
         if (!isBrowserDomAvailable()) return null;
         const c = document.createElement('canvas');
@@ -515,8 +466,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             roughness: 0.12
         });
 
-        // Authentic FIA GT3 driver personality profile (no rubber-banding speed hacks!)
-        const persona = PERSONAS[idx % PERSONAS.length];
+        // Authentic FIA GT3 driver personality profile sourced from RIVAL_CONFIGS (zero rubber-banding!)
+        const persona = cfg.persona || { wetSkill: 0.95, consistency: 0.97, brakeConf: 1.0, draftGain: 1.0, defendTendency: 0.6, helmetColor: 0xf8fafc, helmetStripe: 0xdc2626 };
 
         // Per-rival glowing carbon-ceramic brake rotor material (heats orange-red under heavy Turn 1 braking!)
         const matRotor = (typeof hooks.createBrakeRotorMaterial === 'function')
@@ -1029,25 +980,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
      * @param {string|ArrayBuffer|ArrayBufferView} [source='ferrari_ai_base.glb']
      */
     async function loadAll(source = 'ferrari_ai_base.glb') {
-        const loader = new GLTFLoader();
-        if (typeof DRACOLoader === 'function') {
-            const dracoLoader = new DRACOLoader();
-            dracoLoader.setDecoderPath('lib/addons/libs/draco/');
-            loader.setDRACOLoader(dracoLoader);
-        }
-        if (MeshoptDecoder) {
-            loader.setMeshoptDecoder(MeshoptDecoder);
-        }
-
-        let gltf;
-        if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
-            const buf = source instanceof ArrayBuffer
-                ? source
-                : source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
-            gltf = await loader.parseAsync(buf, '');
-        } else {
-            gltf = await loader.loadAsync(source);
-        }
+        const loader = createSharedGLTFLoader();
+        const gltf = await loadGltfSource(loader, source);
 
         baseModelScene = gltf.scene;
         for (let i = 0; i < racers.length; i++) {
@@ -1237,10 +1171,7 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
                 }
             }
             if (typeof bus.emit === 'function') {
-                if (SIM_EVENTS.RACE_STATE_CHANGED) {
-                    bus.emit(SIM_EVENTS.RACE_STATE_CHANGED, payload);
-                }
-                bus.emit('race:stateChanged', payload);
+                bus.emit(SIM_EVENTS.RACE_STATE_CHANGED, payload);
             }
         }
     }

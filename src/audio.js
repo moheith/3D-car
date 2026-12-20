@@ -14,6 +14,7 @@
  */
 
 import { VEHICLE_SPECS, WEATHER_PRESETS, SIM_EVENTS, SimBus } from './contracts.js';
+import { clamp } from './core/math.js';
 
 const MASTER_VOLUME = 0.85;
 const MAX_RIVAL_VOICES = 4;
@@ -364,10 +365,6 @@ class V8SovereignProcessor extends AudioWorkletProcessor {
 registerProcessor('v8-sovereign-processor', V8SovereignProcessor);
 `;
 
-function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-}
-
 /**
  * Generates a 1-second white noise buffer for one-shot transients (pops, BOV, footsteps, impacts).
  * @param {AudioContext} ctx
@@ -531,7 +528,7 @@ export function createAudioSystem(simBus = SimBus) {
 
         if (audioCtx) {
             if (audioCtx.state === 'suspended') {
-                try { await audioCtx.resume(); } catch {}
+                try { await audioCtx.resume(); } catch { /* autoplay gate still closed */ }
             }
             return;
         }
@@ -585,6 +582,8 @@ export function createAudioSystem(simBus = SimBus) {
                     await audioCtx.resume();
                 }
             } catch (err) {
+                // Allow a subsequent user gesture to retry cleanly if init failed transiently
+                initPromise = null;
                 if (typeof console !== 'undefined' && console.warn) {
                     console.warn('AudioSystem initialization notice:', err);
                 }
@@ -697,7 +696,7 @@ export function createAudioSystem(simBus = SimBus) {
                 flt.disconnect();
                 gn.disconnect();
             };
-        } catch {}
+        } catch { /* ignore closed/invalid AudioContext during teardown */ }
     }
 
     function playBlowOffValve() {
@@ -731,7 +730,7 @@ export function createAudioSystem(simBus = SimBus) {
                 flt.disconnect();
                 gn.disconnect();
             };
-        } catch {}
+        } catch { /* ignore closed/invalid AudioContext during teardown */ }
     }
 
     function playCollisionImpact(impulse = 8.0) {
@@ -792,7 +791,7 @@ export function createAudioSystem(simBus = SimBus) {
                 scrapeFlt.disconnect();
                 scrapeGain.disconnect();
             };
-        } catch {}
+        } catch { /* ignore closed/invalid AudioContext during teardown */ }
     }
 
     function playFootstep(isRunning = false) {
@@ -844,7 +843,7 @@ export function createAudioSystem(simBus = SimBus) {
                 hFlt.disconnect();
                 hGain.disconnect();
             };
-        } catch {}
+        } catch { /* ignore closed/invalid AudioContext during teardown */ }
     }
 
     function updateRivalSpatialAudio(listenerPos, listenerForward, racers) {
@@ -1000,12 +999,12 @@ export function createAudioSystem(simBus = SimBus) {
             gn.connect(masterGain);
             src.start(now);
             src.stop(now + dur + 0.08);
-        } catch {}
+        } catch { /* ignore closed/invalid AudioContext during teardown */ }
     }
 
     // Subscribe to SimBus physics/state events for cohesive acoustic feedback
     if (bus && typeof bus.on === 'function') {
-        bus.on('env:lightning', (payload) => {
+        bus.on(SIM_EVENTS.LIGHTNING, (payload) => {
             if (thunderTimerId) clearTimeout(thunderTimerId);
             const delayMs = 1100 + Math.random() * 1300; // realistic speed-of-sound lag after flash!
             const inten = (payload && typeof payload.intensity === 'number') ? payload.intensity : 0.8;
