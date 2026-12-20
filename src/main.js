@@ -854,9 +854,6 @@ export async function init() {
         if (code === 'ArrowRight' || e.key === 'ArrowRight') physicalKeys.ArrowRight = isDown;
         if (code === 'Space') physicalKeys.space = isDown;
         if (code === 'ShiftLeft' || code === 'ShiftRight' || e.key === 'Shift') physicalKeys.shift = isDown;
-        if (code === 'KeyE' || key === 'e') physicalKeys.e = isDown;
-        if (code === 'KeyQ' || key === 'q') physicalKeys.q = isDown;
-        if (code === 'KeyM' || key === 'm') physicalKeys.m = isDown;
     }
 
     function clearAllKeys() {
@@ -908,6 +905,12 @@ export async function init() {
         } else if (code === 'KeyR' || key === 'r') {
             const phase = aiRacers.getRaceState().phase;
             resetCar(phase === 'RACING');
+        } else if (code === 'KeyM' || key === 'm') {
+            if (physics && SimBus.getState().playerMode === 'driving') physics.toggleManualMode();
+        } else if (code === 'KeyE' || key === 'e') {
+            if (physics && SimBus.getState().playerMode === 'driving') physics.shiftUp();
+        } else if (code === 'KeyQ' || key === 'q') {
+            if (physics && SimBus.getState().playerMode === 'driving') physics.shiftDown();
         } else if (code === 'Digit1' || key === '1') {
             setDriveMode('strada');
         } else if (code === 'Digit2' || key === '2') {
