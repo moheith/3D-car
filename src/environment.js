@@ -425,16 +425,49 @@ function createBridgeBannerTexture(maxAniso) {
 }
 
 function createSmokeSpriteTexture() {
-    const cvs = createCanvas2D(128, 128);
-    if (!cvs) return new THREE.DataTexture(new Uint8Array([220, 220, 220, 180]), 1, 1, THREE.RGBAFormat);
+    const size = 128;
+    const cvs = createCanvas2D(size, size);
+    if (!cvs) return new THREE.DataTexture(new Uint8Array([220, 220, 220, 140]), 1, 1, THREE.RGBAFormat);
     const ctx = cvs.getContext('2d');
-    const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
-    grad.addColorStop(0.0, 'rgba(245, 247, 250, 0.72)');
-    grad.addColorStop(0.42, 'rgba(220, 225, 232, 0.38)');
-    grad.addColorStop(0.78, 'rgba(200, 206, 214, 0.12)');
-    grad.addColorStop(1.0, 'rgba(200, 206, 214, 0.0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 128, 128);
+    const img = ctx.createImageData(size, size);
+    const data = img.data;
+    // Layered organic fBm wispy vapor/spray cloud (ZERO hard round polka-dot circle!)
+    const hash2 = (ix, iy) => {
+        const s = Math.sin(ix * 127.1 + iy * 311.7) * 43758.5453123;
+        return s - Math.floor(s);
+    };
+    const vnoise = (x, y) => {
+        const ix = Math.floor(x); const iy = Math.floor(y);
+        const fx = x - ix; const fy = y - iy;
+        const ux = fx * fx * (3 - 2 * fx);
+        const uy = fy * fy * (3 - 2 * fy);
+        const a = hash2(ix, iy); const b = hash2(ix + 1, iy);
+        const c = hash2(ix, iy + 1); const d = hash2(ix + 1, iy + 1);
+        return (a + (b - a) * ux) + ((c - a) + (a - b - c + d) * ux) * uy;
+    };
+    const fbm = (x, y) => (
+        0.52 * vnoise(x, y) +
+        0.28 * vnoise(x * 2.08 + 5.2, y * 2.08 + 1.3) +
+        0.20 * vnoise(x * 4.12 + 2.1, y * 4.12 + 7.7)
+    );
+    for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+            const nx = (x / size) * 2.0 - 1.0;
+            const ny = (y / size) * 2.0 - 1.0;
+            const dist = Math.hypot(nx * 0.92, ny * 1.08);
+            const n = fbm((x / size) * 4.6 + 1.4, (y / size) * 4.6 + 3.1);
+            const warpedDist = dist + (n - 0.5) * 0.62;
+            const alpha = clamp(1.0 - Math.pow(Math.max(0.0, warpedDist), 1.35), 0.0, 1.0);
+            const wispy = alpha * alpha * (0.58 + 0.52 * n);
+            const shade = Math.round(218 + 32 * n);
+            const idx = (y * size + x) * 4;
+            data[idx] = shade;
+            data[idx + 1] = Math.min(255, shade + 2);
+            data[idx + 2] = Math.min(255, shade + 6);
+            data[idx + 3] = Math.round(clamp(wispy, 0.0, 1.0) * 165);
+        }
+    }
+    ctx.putImageData(img, 0, 0);
     const tex = new THREE.CanvasTexture(cvs);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
@@ -5783,7 +5816,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         map: createSmokeSpriteTexture(),
         color: 0xe2e8f0,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.30,
         depthWrite: false
     });
     const smokeInst = new THREE.InstancedMesh(smokeGeo, smokeMat, SMOKE_COUNT);
@@ -5888,21 +5921,22 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         const vzBase = vel ? vel.z : 0;
         const clampedInt = clamp(intensity, 0.1, 3.0);
 
-        if (type === 'smoke') {
+        if (type === 'smoke' || type === 'spray') {
             smokeInst.visible = true;
-            const count = Math.max(1, Math.round(2 * clampedInt));
+            const isSpray = (type === 'spray');
+            const count = isSpray ? Math.max(1, Math.round(1.6 * clampedInt)) : Math.max(1, Math.round(2 * clampedInt));
             for (let k = 0; k < count; k++) {
                 const idx = smokeState.cursor;
                 smokeState.cursor = (idx + 1) % SMOKE_COUNT;
-                smokeState.px[idx] = pos.x + (fastRand() - 0.5) * 0.35;
-                smokeState.py[idx] = pos.y + 0.12 + fastRand() * 0.14;
-                smokeState.pz[idx] = pos.z + (fastRand() - 0.5) * 0.35;
-                smokeState.vx[idx] = vxBase * 0.25 + (fastRand() - 0.5) * 1.1;
-                smokeState.vy[idx] = 0.65 + fastRand() * 0.85;
-                smokeState.vz[idx] = vzBase * 0.25 + (fastRand() - 0.5) * 1.1;
-                smokeState.maxLife[idx] = 0.85 + fastRand() * 0.55;
+                smokeState.px[idx] = pos.x + (fastRand() - 0.5) * (isSpray ? 0.55 : 0.35);
+                smokeState.py[idx] = pos.y + (isSpray ? 0.06 : 0.12) + fastRand() * (isSpray ? 0.18 : 0.14);
+                smokeState.pz[idx] = pos.z + (fastRand() - 0.5) * (isSpray ? 0.55 : 0.35);
+                smokeState.vx[idx] = vxBase * (isSpray ? 0.45 : 0.25) + (fastRand() - 0.5) * (isSpray ? 1.4 : 1.1);
+                smokeState.vy[idx] = isSpray ? (0.28 + fastRand() * 0.55) : (0.65 + fastRand() * 0.85);
+                smokeState.vz[idx] = vzBase * (isSpray ? 0.45 : 0.25) + (fastRand() - 0.5) * (isSpray ? 1.4 : 1.1);
+                smokeState.maxLife[idx] = isSpray ? (0.42 + fastRand() * 0.28) : (0.85 + fastRand() * 0.55);
                 smokeState.life[idx] = smokeState.maxLife[idx];
-                smokeState.size[idx] = 0.45 + 0.35 * clampedInt;
+                smokeState.size[idx] = isSpray ? (0.62 + 0.48 * clampedInt) : (0.45 + 0.35 * clampedInt);
             }
         } else if (type === 'sparks') {
             sparkInst.visible = true;
@@ -6717,17 +6751,33 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             if (gravelAlive === 0) gravelInst.visible = false;
         }
 
-        // 7. GPU-Wrapped Slanted Storm Rain & Rare Subtle Sheet Lightning
+        // 7. GPU-Wrapped 3-Depth Velocity-Stretched Storm Rain, Headlight Scatter & Sheet Lightning -> Thunder Event
         if (currentWeatherPreset.rainIntensity > 0.0) {
             rainLines.visible = true;
             if (rainMat.uniforms) {
                 rainMat.uniforms.uFocusPos.value.copy(_focusVec);
                 rainMat.uniforms.uRainIntensity.value = currentWeatherPreset.rainIntensity;
-                // Rare gentle distant sheet-lightning pulse (~17s cycle, 0.18s subtle bloom, never harsh strobe)
+                if (rainMat.uniforms.uFocusVel && simContext && simContext.focusVel) {
+                    rainMat.uniforms.uFocusVel.value.set(simContext.focusVel.x || 0, simContext.focusVel.y || 0, simContext.focusVel.z || 0);
+                } else if (rainMat.uniforms.uFocusVel) {
+                    rainMat.uniforms.uFocusVel.value.set(0, 0, 0);
+                }
+                if (rainMat.uniforms.uHeadlightsOn) {
+                    const hlOn = Boolean(simContext && simContext.headlightsOn && simContext.headlightOrigin && simContext.headlightDir);
+                    rainMat.uniforms.uHeadlightsOn.value = hlOn ? 1.0 : 0.0;
+                    if (hlOn) {
+                        rainMat.uniforms.uHeadlightOrigin.value.set(simContext.headlightOrigin.x, simContext.headlightOrigin.y, simContext.headlightOrigin.z);
+                        rainMat.uniforms.uHeadlightDir.value.set(simContext.headlightDir.x, simContext.headlightDir.y, simContext.headlightDir.z);
+                    }
+                }
+                // Rare gentle distant sheet-lightning pulse (~17s cycle, emits 'env:lightning' for delayed rolling thunder!)
                 lightningTimer -= safeDt;
                 if (lightningTimer <= 0.0) {
                     lightningTimer = 14.0 + seededRand(elapsedTime * 1.37) * 9.0;
                     lightningFlash = 0.34;
+                    if (bus && typeof bus.emit === 'function') {
+                        bus.emit('env:lightning', { intensity: 0.7 + seededRand(elapsedTime * 3.1) * 0.3 });
+                    }
                 } else {
                     lightningFlash = Math.max(0.0, lightningFlash - safeDt * 1.85);
                 }

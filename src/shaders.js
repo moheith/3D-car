@@ -3157,7 +3157,7 @@ export function createShaderSystem(simBus = SimBus) {
     }
 
     // ------------------------------------------------------------------------
-    // N. ZERO-CPU-LOOP GPU WRAPPED SLANTED STORM RAIN VOLUME
+    // N. ZERO-CPU-LOOP 3-DEPTH VELOCITY-STRETCHED GPU STORM RAIN + HEADLIGHT SCATTER
     // ------------------------------------------------------------------------
     function createGpuRainMaterial({ boxW = 46.0, boxH = 22.0, boxD = 46.0 } = {}) {
         return new THREE.ShaderMaterial({
@@ -3165,16 +3165,24 @@ export function createShaderSystem(simBus = SimBus) {
             uniforms: {
                 uTime: sharedUniforms.uTime,
                 uFocusPos: { value: new THREE.Vector3() },
+                uFocusVel: { value: new THREE.Vector3() },
+                uHeadlightOrigin: { value: new THREE.Vector3(0, -100, 0) },
+                uHeadlightDir: { value: new THREE.Vector3(0, 0, -1) },
+                uHeadlightsOn: { value: 0.0 },
                 uBoxSize: { value: new THREE.Vector3(boxW, boxH, boxD) },
                 uWindOffset: { value: new THREE.Vector3(-0.12, -0.88, 0.03) },
                 uRainIntensity: { value: 1.0 },
-                uOpacity: { value: 0.38 },
+                uOpacity: { value: 0.40 },
                 uRainColor: { value: new THREE.Color(0xcbd9eb) },
                 uLightningFlash: { value: 0.0 }
             },
             vertexShader: /* glsl */`
                 uniform float uTime;
                 uniform vec3 uFocusPos;
+                uniform vec3 uFocusVel;
+                uniform vec3 uHeadlightOrigin;
+                uniform vec3 uHeadlightDir;
+                uniform float uHeadlightsOn;
                 uniform vec3 uBoxSize;
                 uniform vec3 uWindOffset;
                 uniform float uRainIntensity;
@@ -3182,15 +3190,34 @@ export function createShaderSystem(simBus = SimBus) {
                 attribute float aSpeed;
                 attribute float aThickness;
                 varying float vAlpha;
+                varying float vBeamGlow;
                 void main() {
                     vec3 halfB = uBoxSize * 0.5;
                     vec3 falling = position + vec3(-uTime * 4.2 * (0.8 + 0.4 * aThickness), -uTime * aSpeed, uTime * 1.1);
                     vec3 rel = mod(falling - uFocusPos + halfB, uBoxSize) - halfB;
-                    vec3 wp = uFocusPos + rel + uWindOffset * aEnd * (0.72 + 0.68 * aThickness) * max(0.4, uRainIntensity);
-                    float camDist = length(rel.xz);
-                    float distFade = 1.0 - smoothstep(halfB.x * 0.55, halfB.x * 0.98, camDist);
-                    float topFade = 1.0 - smoothstep(halfB.y * 0.6, halfB.y, rel.y);
-                    vAlpha = (0.35 + 0.65 * (1.0 - aEnd)) * distFade * topFade * (0.55 + 0.45 * aThickness);
+                    // Velocity-relative streak slant & stretch: parked = calm storm rain, 200 km/h = visceral rush!
+                    vec3 velStretch = clamp(-uFocusVel * 0.042, vec3(-1.8), vec3(1.8));
+                    vec3 streakVec = (uWindOffset * (0.70 + 0.65 * aThickness) + velStretch) * max(0.45, uRainIntensity);
+                    vec3 wp = uFocusPos + rel + streakVec * aEnd;
+
+                    float camDist = length(wp - cameraPosition);
+                    float nearClipFade = smoothstep(1.1, 2.8, camDist);
+                    float boxDist = length(rel.xz);
+                    float distFade = 1.0 - smoothstep(halfB.x * 0.55, halfB.x * 0.98, boxDist);
+                    float topFade = 1.0 - smoothstep(halfB.y * 0.62, halfB.y, rel.y);
+
+                    // Headlight forward volumetric cone scatter (warm-white rain streaks catching LED beams!)
+                    vBeamGlow = 0.0;
+                    if (uHeadlightsOn > 0.5) {
+                        vec3 toDrop = wp - uHeadlightOrigin;
+                        float dBeam = length(toDrop);
+                        float cone = dot(toDrop / max(dBeam, 0.001), normalize(uHeadlightDir));
+                        float inCone = smoothstep(0.76, 0.96, cone);
+                        float rangeFade = smoothstep(1.2, 4.5, dBeam) * (1.0 - smoothstep(12.0, 40.0, dBeam));
+                        vBeamGlow = inCone * rangeFade;
+                    }
+
+                    vAlpha = (0.30 + 0.70 * (1.0 - aEnd)) * nearClipFade * distFade * topFade * (0.50 + 0.50 * aThickness);
                     gl_Position = projectionMatrix * modelViewMatrix * vec4(wp, 1.0);
                 }
             `,
@@ -3199,9 +3226,11 @@ export function createShaderSystem(simBus = SimBus) {
                 uniform vec3 uRainColor;
                 uniform float uLightningFlash;
                 varying float vAlpha;
+                varying float vBeamGlow;
                 void main() {
-                    vec3 c = uRainColor + vec3(0.42, 0.50, 0.64) * uLightningFlash;
-                    gl_FragColor = vec4(c, clamp(vAlpha * uOpacity, 0.0, 0.92));
+                    vec3 c = uRainColor + vec3(0.46, 0.54, 0.68) * uLightningFlash + vec3(0.78, 0.70, 0.54) * vBeamGlow;
+                    float a = clamp(vAlpha * (uOpacity + vBeamGlow * 0.42), 0.0, 0.92);
+                    gl_FragColor = vec4(c, a);
                 }
             `,
             transparent: true,

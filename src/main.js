@@ -1375,6 +1375,9 @@ export async function init() {
     const _spawnSurfScratch = {};
     const _particleVel = new THREE.Vector3();
     const _smokePos = new THREE.Vector3();
+    const _focusVelVec = new THREE.Vector3();
+    const _hlOriginVec = new THREE.Vector3();
+    const _hlDirVec = new THREE.Vector3();
 
     let totalTimeSec = 0.0;
     let lastPerfMs = performance.now();
@@ -1612,21 +1615,21 @@ export async function init() {
                 }
             }
 
-            // Rain tire water-spray rooster tails behind player rear wheels (delicate mist at low speed, full rooster tail > 100 km/h)
-            if (isWetSurface && onPaved && Math.abs(physics.state.speedKmh) > 32) {
+            // Continuous aerodynamic wet-tarmac tire spray curtain behind player rear wheels (zero isolated puff balls!)
+            if (isWetSurface && onPaved && Math.abs(physics.state.speedKmh) > 35) {
                 sprayEmitTimer += dt;
-                if (sprayEmitTimer >= 0.072) {
+                if (sprayEmitTimer >= 0.024) {
                     sprayEmitTimer = 0.0;
-                    const sprayInt = clamp((Math.abs(physics.state.speedKmh) - 26) / 145.0, 0.24, 1.25);
+                    const sprayInt = clamp((Math.abs(physics.state.speedKmh) - 28) / 145.0, 0.16, 0.85);
                     _particleVel.set(
-                        _particleVel.x * -0.18,
-                        0.95 + sprayInt * 0.85,
-                        _particleVel.z * -0.18
+                        _particleVel.x * 0.32,
+                        0.45 + sprayInt * 0.55,
+                        _particleVel.z * 0.32
                     );
-                    _smokePos.set(wheels.rl.x, wheels.rl.y - VEHICLE_SPECS.wheelRadius + 0.15, wheels.rl.z);
-                    env.emitParticles('smoke', _smokePos, _particleVel, sprayInt * 0.56);
-                    _smokePos.set(wheels.rr.x, wheels.rr.y - VEHICLE_SPECS.wheelRadius + 0.15, wheels.rr.z);
-                    env.emitParticles('smoke', _smokePos, _particleVel, sprayInt * 0.56);
+                    _smokePos.set(wheels.rl.x, wheels.rl.y - VEHICLE_SPECS.wheelRadius + 0.12, wheels.rl.z);
+                    env.emitParticles('spray', _smokePos, _particleVel, sprayInt * 0.72);
+                    _smokePos.set(wheels.rr.x, wheels.rr.y - VEHICLE_SPECS.wheelRadius + 0.12, wheels.rr.z);
+                    env.emitParticles('spray', _smokePos, _particleVel, sprayInt * 0.72);
                 }
             }
 
@@ -1666,19 +1669,38 @@ export async function init() {
                     const baseRz = r.root.position.z - fwdZ * 1.65;
                     const baseRy = r.root.position.y + 0.18;
                     _smokePos.set(baseRx - sideX * 0.82, baseRy, baseRz - sideZ * 0.82);
-                    env.emitParticles('smoke', _smokePos, _particleVel, sInt * 0.72);
+                    env.emitParticles('spray', _smokePos, _particleVel, sInt * 0.65);
                     _smokePos.set(baseRx + sideX * 0.82, baseRy, baseRz + sideZ * 0.82);
-                    env.emitParticles('smoke', _smokePos, _particleVel, sInt * 0.72);
+                    env.emitParticles('spray', _smokePos, _particleVel, sInt * 0.65);
                 }
             }
         }
 
+        // (Removed oversized idle exhaust smoke puff — keeps rear Ferrari badge & emblem crisp in rain.)
+
         // 6. Environment, Shaders & Spatial Audio
         const focusPos = playerMode === 'walking' ? charSys.walkerGroup.position : carEntity.carRoot.position;
+        if (playerMode === 'driving') {
+            const cy = Math.cos(carEntity.carRoot.rotation.y);
+            const sy = Math.sin(carEntity.carRoot.rotation.y);
+            _focusVelVec.set(
+                -sy * physics.state.vx - cy * physics.state.vy,
+                0,
+                -cy * physics.state.vx + sy * physics.state.vy
+            );
+            _hlDirVec.set(0, -0.08, -1).applyQuaternion(carEntity.carRoot.quaternion).normalize();
+            _hlOriginVec.set(0, 0.62, -1.9).applyQuaternion(carEntity.carRoot.quaternion).add(carEntity.carRoot.position);
+        } else {
+            _focusVelVec.set(0, 0, 0);
+        }
         _envContext.weather = busState.weather;
         _envContext.wheelPositions = wheels;
         _envContext.physicsState = physics.state;
         _envContext.isSliding = isSliding;
+        _envContext.focusVel = _focusVelVec;
+        _envContext.headlightsOn = Boolean(playerMode === 'driving' && (weatherPreset.headlightsOn || busState.headlightsOn));
+        _envContext.headlightOrigin = _hlOriginVec;
+        _envContext.headlightDir = _hlDirVec;
         env.update(dt, focusPos, _envContext);
 
         shaderSystem.updateWeatherShaderUniforms(weatherPreset.wetness, totalTimeSec, null, busState.weather);
