@@ -899,13 +899,13 @@ function createCornerNameBoardTexture(label, numLabel, aniso = 8) {
     return tex;
 }
 
-/** Raked FIA gravel trap texture with parallel comb furrows & pebble speckle. */
+/** Rich 512x512 raked FIA river-pebble gravel trap texture (golden-ochre stones, combed rake furrows, subtle tire-groove depth). */
 function createRakedGravelTextures(aniso = 8) {
-    const s = 256;
+    const s = 512;
     const cDiff = makeCanvas2d(s, s);
     const cNor = makeCanvas2d(s, s);
     if (!cDiff || !cNor) {
-        return { map: makeFallbackTex(158, 143, 119, 255, true), normalMap: makeFallbackTex(128, 128, 255) };
+        return { map: makeFallbackTex(178, 156, 122, 255, true), normalMap: makeFallbackTex(128, 128, 255) };
     }
     const dCtx = cDiff.getContext('2d');
     const nCtx = cNor.getContext('2d');
@@ -913,17 +913,21 @@ function createRakedGravelTextures(aniso = 8) {
     const nImg = nCtx.createImageData(s, s);
     for (let y = 0; y < s; y++) {
         for (let x = 0; x < s; x++) {
-            const groove = Math.sin((x / s) * Math.PI * 24.0);
-            const pebble = seededRand(x * 7.3 + y * 19.7) * 0.28 - 0.14;
-            const lum = clamp(0.76 + groove * 0.11 + pebble, 0.42, 1.0);
+            const grooveFreq = (x / s) * Math.PI * 36.0;
+            const groove = Math.sin(grooveFreq);
+            const microVar = Math.sin((y / s) * Math.PI * 6.0 + x * 0.03) * 0.05;
+            const coarse = (seededRand(Math.floor(x / 3) * 11.7 + Math.floor(y / 3) * 23.3) - 0.5) * 0.24;
+            const pebble = (seededRand(x * 7.3 + y * 19.7) - 0.5) * 0.22;
+            const lum = clamp(0.80 + groove * 0.13 + coarse + pebble * 0.6 + microVar, 0.44, 1.04);
+            const warm = seededRand(Math.floor(x / 4) * 5.1 + Math.floor(y / 4) * 9.7) * 0.14 - 0.07;
             const idx = (y * s + x) * 4;
-            dImg.data[idx] = Math.round(lum * 192);
-            dImg.data[idx + 1] = Math.round(lum * 174);
-            dImg.data[idx + 2] = Math.round(lum * 144);
+            dImg.data[idx] = Math.round(clamp(lum * (212 + warm * 90), 0, 255));
+            dImg.data[idx + 1] = Math.round(clamp(lum * (186 + warm * 45), 0, 255));
+            dImg.data[idx + 2] = Math.round(clamp(lum * (142 - warm * 35), 0, 255));
             dImg.data[idx + 3] = 255;
-            const nx = Math.round(clamp(128 + Math.cos((x / s) * Math.PI * 24.0) * 68 + pebble * 54, 0, 255));
-            const ny = Math.round(clamp(128 + (seededRand(x * 13.1 + y * 3.7) - 0.5) * 44, 0, 255));
-            nImg.data[idx] = nx; nImg.data[idx + 1] = ny; nImg.data[idx + 2] = 224; nImg.data[idx + 3] = 255;
+            const nx = Math.round(clamp(128 + Math.cos(grooveFreq) * 78 + (coarse + pebble) * 84, 0, 255));
+            const ny = Math.round(clamp(128 + (seededRand(x * 13.1 + y * 3.7) - 0.5) * 56, 0, 255));
+            nImg.data[idx] = nx; nImg.data[idx + 1] = ny; nImg.data[idx + 2] = 216; nImg.data[idx + 3] = 255;
         }
     }
     dCtx.putImageData(dImg, 0, 0);
@@ -934,7 +938,7 @@ function createRakedGravelTextures(aniso = 8) {
     for (const t of [map, normalMap]) {
         t.wrapS = THREE.RepeatWrapping;
         t.wrapT = THREE.RepeatWrapping;
-        t.repeat.set(6, 6);
+        t.repeat.set(8, 8);
         t.anisotropy = aniso;
     }
     return { map, normalMap };
@@ -1053,13 +1057,13 @@ function createGrassTuftGeometry() {
         const sa = Math.sin(ang);
         const px = -sa;
         const pz = ca;
-        const rOff = 0.08 + (b % 2) * 0.05;
+        const rOff = 0.06 + (b % 2) * 0.04;
         const ox = ca * rOff;
         const oz = sa * rOff;
-        const bh = 0.27 + (b % 3) * 0.065;
-        const hw = 0.056;
-        const lean = 0.14 + (b % 2) * 0.04;
-        const crease = 0.018;
+        const bh = 0.16 + (b % 3) * 0.042;
+        const hw = 0.044;
+        const lean = 0.10 + (b % 2) * 0.035;
+        const crease = 0.012;
 
         // 6 verts per V-folded curved tapered blade:
         // rootL(0), rootR(1), midL(2), midCrease(3), midR(4), tip(5)
@@ -1135,11 +1139,11 @@ function createTallGrassTuftGeometry() {
         const sa = Math.sin(ang);
         const px = -sa;
         const pz = ca;
-        const ox = ca * 0.11;
-        const oz = sa * 0.11;
-        const bh = 0.56 + (b % 2) * 0.18;
-        const hw = 0.036;
-        const lean = 0.28 + (b % 2) * 0.10;
+        const ox = ca * 0.09;
+        const oz = sa * 0.09;
+        const bh = 0.34 + (b % 2) * 0.11;
+        const hw = 0.030;
+        const lean = 0.18 + (b % 2) * 0.06;
         const crease = 0.015;
 
         const v0x = ox - px * hw, v0y = 0.0, v0z = oz - pz * hw;
@@ -2760,11 +2764,11 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     const wildflowerGeo = create3dWildflowerClumpGeometry();
 
     const grassBladeMat = (typeof hooks.createGrassBladeMaterial === 'function')
-        ? hooks.createGrassBladeMaterial({ baseColorHex: 0x3b5922, tipColorHex: 0x7e9e44 })
-        : new THREE.MeshStandardMaterial({ color: 0x4b6e28, vertexColors: true, roughness: 0.86, side: THREE.DoubleSide });
+        ? hooks.createGrassBladeMaterial({ baseColorHex: 0x456628, tipColorHex: 0x86a846 })
+        : new THREE.MeshStandardMaterial({ color: 0x5c7e34, vertexColors: true, roughness: 0.88, side: THREE.DoubleSide });
     const tallGrassMat = (typeof hooks.createGrassBladeMaterial === 'function')
-        ? hooks.createGrassBladeMaterial({ baseColorHex: 0x3e5c24, tipColorHex: 0xa69c48 })
-        : new THREE.MeshStandardMaterial({ color: 0x627c32, vertexColors: true, roughness: 0.86, side: THREE.DoubleSide });
+        ? hooks.createGrassBladeMaterial({ baseColorHex: 0x4a6b2b, tipColorHex: 0xb0a44e })
+        : new THREE.MeshStandardMaterial({ color: 0x6f8c3a, vertexColors: true, roughness: 0.88, side: THREE.DoubleSide });
     const wildflowerMat = (typeof hooks.createWildflowerMaterial === 'function')
         ? hooks.createWildflowerMaterial(null)
         : new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.68, side: THREE.DoubleSide });
@@ -2778,11 +2782,11 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         const s = TRACK_SAMPLES[i];
         const sector = Math.min(GRASS_SECTORS - 1, Math.floor((i / TRACK_SAMPLES.length) * GRASS_SECTORS));
         for (const sideSign of [-1, 1]) {
-            // Layer A: dense short verge turf hugging barriers
-            const perEdge = 6;
+            // Layer A: dense soft verge lawn turf hugging concrete plinths & kerbs
+            const perEdge = 8;
             for (let k = 0; k < perEdge; k++) {
                 const seed = i * 31.7 + sideSign * 19.3 + k * 71.1;
-                const dOff = sideSign * (CIRCUIT_CONSTANTS.BARRIER_OFFSET + 0.35 + seededRand(seed) * 12.0);
+                const dOff = sideSign * (CIRCUIT_CONSTANTS.BARRIER_OFFSET + 0.25 + seededRand(seed) * 10.5);
                 const gx = s.position.x + s.binormal.x * dOff + (seededRand(seed + 1) - 0.5) * 2.2;
                 const gz = s.position.z + s.binormal.z * dOff + (seededRand(seed + 2) - 0.5) * 2.2;
                 if (gx > -38 && gx < -14 && gz > -104 && gz < -16) continue;
@@ -3003,18 +3007,35 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         envMapIntensity: 0.72
     });
     const armcoPostMat = new THREE.MeshStandardMaterial({ color: 0x646e7a, metalness: 0.60, roughness: 0.62 });
-    const armcoRailGeo = new THREE.BoxGeometry(0.18, 0.48, 1.0); // scaled to segLen * 1.04 along Z
-    const armcoPostGeo = new THREE.BoxGeometry(0.11, 0.94, 0.14);
+    // Double-Tier FIA Corrugated W-Beam Armco Guardrail + Grounded Concrete Strip Curb + Bolted Spacer Blocks!
+    const armcoRailGeo = new THREE.BoxGeometry(0.18, 0.36, 1.0); // upper & lower W-beam rails
+    const armcoCurbGeo = new THREE.BoxGeometry(0.32, 0.22, 1.0); // continuous grounded concrete footing plinth
+    const armcoPostGeo = new THREE.BoxGeometry(0.14, 1.02, 0.16);
+    const armcoBasePlateGeo = new THREE.BoxGeometry(0.28, 0.05, 0.28);
 
     const railInst = new THREE.InstancedMesh(armcoRailGeo, armcoMat, barrierSegments.length);
     railInst.name = 'armcoRails';
     railInst.castShadow = true;
     railInst.receiveShadow = true;
 
+    const railLowInst = new THREE.InstancedMesh(armcoRailGeo, armcoMat, barrierSegments.length);
+    railLowInst.name = 'armcoRailsLower';
+    railLowInst.castShadow = false;
+    railLowInst.receiveShadow = true;
+
+    const armcoCurbMat = new THREE.MeshStandardMaterial({ color: 0x8d959e, roughness: 0.90, metalness: 0.04 });
+    const curbPlinthInst = new THREE.InstancedMesh(armcoCurbGeo, armcoCurbMat, barrierSegments.length);
+    curbPlinthInst.name = 'armcoConcretePlinth';
+    curbPlinthInst.castShadow = false;
+    curbPlinthInst.receiveShadow = true;
+
     const postInst = new THREE.InstancedMesh(armcoPostGeo, armcoPostMat, barrierSegments.length);
     postInst.name = 'armcoPosts';
     postInst.castShadow = false;
     postInst.receiveShadow = true;
+
+    const plateInst = new THREE.InstancedMesh(armcoBasePlateGeo, armcoPostMat, barrierSegments.length);
+    plateInst.name = 'armcoBasePlates';
 
     const _dummyMat = new THREE.Matrix4();
     const _dummyPos = new THREE.Vector3();
@@ -3031,23 +3052,45 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         else _segDir.set(0, 0, 1);
 
         _dummyQuat.setFromUnitVectors(Z_AXIS, _segDir);
-        _dummyPos.set((seg.ax + seg.bx) * 0.5, (seg.ay + seg.by) * 0.5 + 0.50, (seg.az + seg.bz) * 0.5);
+        const mx = (seg.ax + seg.bx) * 0.5;
+        const my = (seg.ay + seg.by) * 0.5;
+        const mz = (seg.az + seg.bz) * 0.5;
+
+        // Upper W-beam rail
+        _dummyPos.set(mx, my + 0.72, mz);
         _dummyScale.set(1, 1, segLen * 1.04); // 4% overlap guarantees 0.0m gap!
         _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
         railInst.setMatrixAt(i, _dummyMat);
 
-        _dummyPos.set(seg.ax, seg.ay + 0.42, seg.az);
+        // Lower W-beam rub-rail
+        _dummyPos.set(mx, my + 0.34, mz);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        railLowInst.setMatrixAt(i, _dummyMat);
+
+        // Continuous grounded concrete curb plinth eliminating air gap under Armco!
+        _dummyPos.set(mx, my + 0.06, mz);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        curbPlinthInst.setMatrixAt(i, _dummyMat);
+
+        _dummyPos.set(seg.ax, seg.ay + 0.48, seg.az);
         _dummyScale.set(1, 1, 1);
         _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
         postInst.setMatrixAt(i, _dummyMat);
 
+        _dummyPos.set(seg.ax, seg.ay + 0.17, seg.az);
+        _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+        plateInst.setMatrixAt(i, _dummyMat);
+
         if (i % 5 === 0) {
-            delineatorSpots.push({ x: seg.ax, y: seg.ay + 0.88, z: seg.az, quat: _dummyQuat.clone(), isAmber: (i % 10 === 0) });
+            delineatorSpots.push({ x: seg.ax, y: seg.ay + 0.99, z: seg.az, quat: _dummyQuat.clone(), isAmber: (i % 10 === 0) });
         }
     }
     railInst.instanceMatrix.needsUpdate = true;
+    railLowInst.instanceMatrix.needsUpdate = true;
+    curbPlinthInst.instanceMatrix.needsUpdate = true;
     postInst.instanceMatrix.needsUpdate = true;
-    envGroup.add(railInst, postInst);
+    plateInst.instanceMatrix.needsUpdate = true;
+    envGroup.add(railInst, railLowInst, curbPlinthInst, postInst, plateInst);
 
     // Subtle red/amber corner delineator reflectors mounted atop Armco posts
     if (delineatorSpots.length > 0) {
@@ -3214,14 +3257,16 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         envGroup.add(tecRedInst, tecWhiteInst);
     }
     if (tireBarrierPositions.length > 0) {
-        const tireBarrierGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.98, 10);
+        // Real 3-high stacked torus rubber tires (not plain flat solid cylinders!)
+        const torusGeo = new THREE.TorusGeometry(0.28, 0.135, 8, 12);
+        torusGeo.rotateX(Math.PI * 0.5);
         const tRedCount = tireBarrierPositions.filter((p) => p.isRed).length;
         const tWhiteCount = tireBarrierPositions.length - tRedCount;
-        const tireRedInst = new THREE.InstancedMesh(tireBarrierGeo, new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.72 }), Math.max(1, tRedCount));
+        const tireRedInst = new THREE.InstancedMesh(torusGeo, new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.78 }), Math.max(1, tRedCount * 3));
         tireRedInst.name = 'tireBarrierRed';
         tireRedInst.castShadow = true;
         tireRedInst.receiveShadow = true;
-        const tireWhiteInst = new THREE.InstancedMesh(tireBarrierGeo, new THREE.MeshStandardMaterial({ color: 0xd4dae2, roughness: 0.72 }), Math.max(1, tWhiteCount));
+        const tireWhiteInst = new THREE.InstancedMesh(torusGeo, new THREE.MeshStandardMaterial({ color: 0xd4dae2, roughness: 0.78 }), Math.max(1, tWhiteCount * 3));
         tireWhiteInst.name = 'tireBarrierWhite';
         tireWhiteInst.castShadow = true;
         tireWhiteInst.receiveShadow = true;
@@ -3229,11 +3274,13 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         let twi = 0;
         for (const tp of tireBarrierPositions) {
             _dummyQuat.identity();
-            _dummyPos.set(tp.x, tp.y + 0.49, tp.z);
-            _dummyScale.set(1, 1, 1);
-            _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
-            if (tp.isRed) tireRedInst.setMatrixAt(tri++, _dummyMat);
-            else tireWhiteInst.setMatrixAt(twi++, _dummyMat);
+            for (let layer = 0; layer < 3; layer++) {
+                _dummyPos.set(tp.x, tp.y + 0.14 + layer * 0.27, tp.z);
+                _dummyScale.set(1, 1, 1);
+                _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
+                if (tp.isRed) tireRedInst.setMatrixAt(tri++, _dummyMat);
+                else tireWhiteInst.setMatrixAt(twi++, _dummyMat);
+            }
         }
         tireRedInst.count = tri;
         tireWhiteInst.count = twi;
