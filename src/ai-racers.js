@@ -274,6 +274,124 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
     beamConeGeo.rotateX(Math.PI / 2);
     beamConeGeo.translate(0, 0, -3.6);
 
+    // Shared lightweight hero geometry for all 4 rival GT3 cars (zero extra GLB weight!)
+    const wingBladeGeo = new THREE.BoxGeometry(1.74, 0.028, 0.25);
+    const wingPylonGeo = new THREE.BoxGeometry(0.028, 0.28, 0.14);
+    const wingEndplateGeo = new THREE.BoxGeometry(0.020, 0.20, 0.34);
+    const rainLedGeo = new THREE.BoxGeometry(0.044, 0.115, 0.026);
+    const exhaustFlameGeo = new THREE.ConeGeometry(0.048, 0.36, 10, 1, true);
+    exhaustFlameGeo.rotateX(Math.PI * 0.5);
+    exhaustFlameGeo.translate(0, 0, 0.18);
+    const driverTorsoGeo = new THREE.CylinderGeometry(0.145, 0.17, 0.28, 12);
+    const driverShoulderGeo = new THREE.BoxGeometry(0.38, 0.11, 0.20);
+    const driverHansGeo = new THREE.TorusGeometry(0.105, 0.022, 8, 16, Math.PI * 1.45);
+    const driverHelmetGeo = new THREE.SphereGeometry(0.120, 18, 14);
+    driverHelmetGeo.scale(0.96, 1.05, 1.18);
+    const driverVisorGeo = new THREE.SphereGeometry(0.122, 16, 10, -Math.PI * 0.36, Math.PI * 0.72, Math.PI * 0.30, Math.PI * 0.26);
+    driverVisorGeo.scale(0.97, 1.05, 1.20);
+    const driverStripeGeo = new THREE.BoxGeometry(0.036, 0.145, 0.275);
+    const numberPlateGeo = new THREE.PlaneGeometry(0.56, 0.29);
+    const hoodPlateGeo = new THREE.PlaneGeometry(0.46, 0.46);
+    const hoodStripeGeo = new THREE.PlaneGeometry(0.24, 0.84);
+    const deckStripeGeo = new THREE.PlaneGeometry(0.22, 1.14);
+
+    const PERSONAS = [
+        { wetSkill: 0.96, consistency: 0.98, brakeConf: 1.03, draftGain: 1.05, defendTendency: 0.72, helmetColor: 0xfacc15, helmetStripe: 0x0e2f7a }, // Lorenzo Vance #16
+        { wetSkill: 1.04, consistency: 0.99, brakeConf: 0.99, draftGain: 1.00, defendTendency: 0.80, helmetColor: 0xf8fafc, helmetStripe: 0xd97706 }, // Elena Rostova #7 (wet specialist!)
+        { wetSkill: 0.93, consistency: 0.94, brakeConf: 1.06, draftGain: 1.08, defendTendency: 0.58, helmetColor: 0xe5e7eb, helmetStripe: 0xdc2626 }, // Marcus Sato #88 (late braker!)
+        { wetSkill: 0.91, consistency: 0.97, brakeConf: 0.96, draftGain: 0.98, defendTendency: 0.48, helmetColor: 0xdc2626, helmetStripe: 0xf8fafc }  // Julian Mercer #23 (smooth clean racer)
+    ];
+
+    function createNumberPlateTexture(number, bgHex, accentHex, textHex = '#0f172a') {
+        if (!isBrowserDomAvailable()) return null;
+        const c = document.createElement('canvas');
+        c.width = 512;
+        c.height = 256;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = bgHex;
+        ctx.fillRect(0, 0, 512, 256);
+        ctx.fillStyle = accentHex;
+        ctx.fillRect(0, 0, 512, 42);
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 10;
+        ctx.strokeRect(5, 5, 502, 246);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 24px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('APEX GT3', 256, 22);
+        ctx.fillStyle = textHex;
+        ctx.font = '900 162px system-ui, -apple-system, sans-serif';
+        ctx.fillText(String(number), 256, 152);
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 4;
+        return tex;
+    }
+
+    function createHoodPlateTexture(number, accentHex) {
+        if (!isBrowserDomAvailable()) return null;
+        const c = document.createElement('canvas');
+        c.width = 256;
+        c.height = 256;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(0, 0, 256, 256);
+        ctx.fillStyle = accentHex;
+        ctx.fillRect(0, 0, 256, 48);
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 10;
+        ctx.strokeRect(5, 5, 246, 246);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '900 144px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(number), 128, 154);
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 4;
+        return tex;
+    }
+
+    function createStripeTexture(accentHex, secondaryHex = '#f8fafc') {
+        if (!isBrowserDomAvailable()) return null;
+        const c = document.createElement('canvas');
+        c.width = 128;
+        c.height = 256;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = secondaryHex;
+        ctx.fillRect(0, 0, 128, 256);
+        ctx.fillStyle = accentHex;
+        ctx.fillRect(16, 0, 96, 256);
+        ctx.fillStyle = secondaryHex;
+        ctx.fillRect(58, 0, 12, 256);
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 4;
+        return tex;
+    }
+
+    const matExhaustFlame = new THREE.MeshBasicMaterial({
+        color: 0xff8a24,
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide
+    });
+    const matDriverVisor = new THREE.MeshPhysicalMaterial({
+        color: 0x0b1220,
+        metalness: 0.88,
+        roughness: 0.06,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.02
+    });
+    const matDriverSuit = new THREE.MeshStandardMaterial({
+        color: 0x161920,
+        roughness: 0.84,
+        metalness: 0.04
+    });
+
     const BEAM_VERTEX_SHADER = `
         varying vec2 vUv;
         varying vec3 vViewNormal;
@@ -388,6 +506,161 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             roughness: 0.12
         });
 
+        // Authentic FIA GT3 driver personality profile (no rubber-banding speed hacks!)
+        const persona = PERSONAS[idx % PERSONAS.length];
+
+        // Per-rival glowing carbon-ceramic brake rotor material (heats orange-red under heavy Turn 1 braking!)
+        const matRotor = (typeof hooks.createBrakeRotorMaterial === 'function')
+            ? (hooks.createBrakeRotorMaterial({
+                map: rotorDiff,
+                normalMap: rotorNor,
+                roughnessMap: rotorRough
+            }) || fallbackSharedRotor.clone())
+            : fallbackSharedRotor.clone();
+
+        const matRainLed = new THREE.MeshStandardMaterial({
+            name: `AIRainLed_${cfg.id}`,
+            color: 0x450a0a,
+            emissive: 0xff1a1a,
+            emissiveIntensity: 0.0,
+            roughness: 0.2
+        });
+
+        const matFlame = matExhaustFlame.clone();
+        const matAccent = new THREE.MeshPhysicalMaterial({
+            color: cfg.accentColor || 0xdc2626,
+            metalness: 0.30,
+            roughness: 0.22,
+            clearcoat: 0.90
+        });
+        const matHelmet = new THREE.MeshPhysicalMaterial({
+            color: persona.helmetColor,
+            metalness: 0.32,
+            roughness: 0.14,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.03
+        });
+        const matHelmetStripe = new THREE.MeshStandardMaterial({
+            color: persona.helmetStripe,
+            roughness: 0.22,
+            metalness: 0.20
+        });
+
+        // A) GT3 Carbon Swan-Neck Rear Wing (raycast-fitted to decklid X=+-0.44, Z=1.94, Y=0.93..1.19!)
+        const wingGroup = new THREE.Group();
+        wingGroup.name = `aiRearWing_${cfg.id}`;
+        const wingBlade = new THREE.Mesh(wingBladeGeo, matSharedCarbonTrim);
+        wingBlade.position.set(0, 1.19, 2.02);
+        wingBlade.rotation.x = 0.14;
+        wingBlade.castShadow = true;
+        const pylonL = new THREE.Mesh(wingPylonGeo, matSharedCarbonTrim);
+        pylonL.position.set(-0.44, 1.055, 1.95);
+        pylonL.rotation.x = 0.22;
+        const pylonR = new THREE.Mesh(wingPylonGeo, matSharedCarbonTrim);
+        pylonR.position.set(0.44, 1.055, 1.95);
+        pylonR.rotation.x = 0.22;
+        const endL = new THREE.Mesh(wingEndplateGeo, matAccent);
+        endL.position.set(-0.875, 1.16, 2.02);
+        const endR = new THREE.Mesh(wingEndplateGeo, matAccent);
+        endR.position.set(0.875, 1.16, 2.02);
+        wingGroup.add(wingBlade, pylonL, pylonR, endL, endR);
+        chassis.add(wingGroup);
+
+        // B) Seated Helmeted GT3 Driver inside Open Cockpit (height matched 1:1 to player helmet!)
+        const driverGroup = new THREE.Group();
+        driverGroup.name = `aiDriver_${cfg.id}`;
+        driverGroup.position.set(-0.346, 0.065, 0.145);
+        const torsoMesh = new THREE.Mesh(driverTorsoGeo, matDriverSuit);
+        torsoMesh.position.set(0, 0.72, 0.05);
+        torsoMesh.rotation.x = -0.18;
+        const shouldersMesh = new THREE.Mesh(driverShoulderGeo, matDriverSuit);
+        shouldersMesh.position.set(0, 0.81, 0.04);
+        const hansMesh = new THREE.Mesh(driverHansGeo, matSharedCarbonTrim);
+        hansMesh.position.set(0, 0.86, 0.03);
+        hansMesh.rotation.x = Math.PI * 0.45;
+        hansMesh.rotation.z = Math.PI * 0.775;
+        const headPivot = new THREE.Group();
+        headPivot.position.set(0, 0.975, 0.01);
+        const helmetMesh = new THREE.Mesh(driverHelmetGeo, matHelmet);
+        helmetMesh.castShadow = true;
+        const visorMesh = new THREE.Mesh(driverVisorGeo, matDriverVisor);
+        // SphereGeometry phi=0 points +X; rotate +PI/2 around Y so visor faces forward (-Z)!
+        visorMesh.rotation.set(0, Math.PI * 0.5, 0);
+        const stripeMesh = new THREE.Mesh(driverStripeGeo, matHelmetStripe);
+        stripeMesh.position.set(0, 0.068, 0.005);
+        headPivot.add(helmetMesh, visorMesh, stripeMesh);
+        driverGroup.add(torsoMesh, shouldersMesh, hansMesh, headPivot);
+        chassis.add(driverGroup);
+
+        // C) Crisp Racing Livery Stripes & Number Plates (#16, #7, #88, #23) raycast-fitted to body shell!
+        const sideTex = createNumberPlateTexture(cfg.number, '#f8fafc', toHexString(cfg.accentColor || 0xdc2626), '#0f172a');
+        const hoodTex = createHoodPlateTexture(cfg.number, toHexString(cfg.accentColor || 0xdc2626));
+        const stripeTex = createStripeTexture(toHexString(cfg.accentColor || 0xdc2626), '#f8fafc');
+        if (sideTex && hoodTex && stripeTex) {
+            const matSidePlate = new THREE.MeshStandardMaterial({
+                map: sideTex,
+                roughness: 0.32,
+                metalness: 0.10,
+                polygonOffset: true,
+                polygonOffsetFactor: -3,
+                polygonOffsetUnits: -3
+            });
+            const plateL = new THREE.Mesh(numberPlateGeo, matSidePlate);
+            plateL.position.set(-0.958, 0.612, 0.02);
+            plateL.rotation.y = -Math.PI * 0.5;
+            const plateR = new THREE.Mesh(numberPlateGeo, matSidePlate);
+            plateR.position.set(0.958, 0.612, 0.02);
+            plateR.rotation.y = Math.PI * 0.5;
+            chassis.add(plateL, plateR);
+
+            const matHoodPlate = new THREE.MeshStandardMaterial({
+                map: hoodTex,
+                roughness: 0.28,
+                metalness: 0.12,
+                polygonOffset: true,
+                polygonOffsetFactor: -3,
+                polygonOffsetUnits: -3
+            });
+            const hoodPlate = new THREE.Mesh(hoodPlateGeo, matHoodPlate);
+            hoodPlate.position.set(0, 0.778, -1.56);
+            hoodPlate.rotation.x = -Math.PI * 0.5 - 0.25;
+            chassis.add(hoodPlate);
+
+            const matStripe = new THREE.MeshStandardMaterial({
+                map: stripeTex,
+                roughness: 0.26,
+                metalness: 0.18,
+                polygonOffset: true,
+                polygonOffsetFactor: -2,
+                polygonOffsetUnits: -2
+            });
+            const hoodStripe = new THREE.Mesh(hoodStripeGeo, matStripe);
+            hoodStripe.position.set(0, 0.720, -1.78);
+            hoodStripe.rotation.x = -Math.PI * 0.5 - 0.28;
+            const deckStripe = new THREE.Mesh(deckStripeGeo, matStripe);
+            deckStripe.position.set(0, 1.008, 1.24);
+            deckStripe.rotation.x = -Math.PI * 0.5 + 0.045;
+            chassis.add(hoodStripe, deckStripe);
+        }
+
+        // D) Pulsing Center Rear FIA Rain LED Strip (flush outside diffuser above central triple-exit exhaust)
+        const rainLedMesh = new THREE.Mesh(rainLedGeo, matRainLed);
+        rainLedMesh.name = `aiRainLed_${cfg.id}`;
+        rainLedMesh.position.set(0, 0.455, 2.268);
+        chassis.add(rainLedMesh);
+
+        // E) Exhaust Shift/Downshift Backfire Flame Cones
+        const flameGroup = new THREE.Group();
+        flameGroup.name = `aiExhaustFlames_${cfg.id}`;
+        flameGroup.position.set(0, 0.32, 2.265);
+        for (const tx of [-0.082, 0.0, 0.082]) {
+            const fm = new THREE.Mesh(exhaustFlameGeo, matFlame);
+            fm.position.set(tx, 0, 0);
+            flameGroup.add(fm);
+        }
+        flameGroup.visible = false;
+        chassis.add(flameGroup);
+
         // Lightweight volumetric soft-edge Fresnel headlight beam cones + 1 non-shadow SpotLight per rival
         const matBeam = new THREE.ShaderMaterial({
             name: `AIHeadlightBeam_${cfg.id}`,
@@ -420,15 +693,6 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
 
         aiGroup.add(root);
 
-        // Authentic FIA GT3 driver personality profiles (no rubber-banding speed hacks!)
-        const PERSONAS = [
-            { wetSkill: 0.96, consistency: 0.98, brakeConf: 1.03, draftGain: 1.05, defendTendency: 0.72, helmetColor: 0xfacc15, helmetStripe: 0x0e2f7a }, // Lorenzo Vance #16
-            { wetSkill: 1.04, consistency: 0.99, brakeConf: 0.99, draftGain: 1.00, defendTendency: 0.80, helmetColor: 0xf8fafc, helmetStripe: 0xd97706 }, // Elena Rostova #7 (wet specialist!)
-            { wetSkill: 0.93, consistency: 0.94, brakeConf: 1.06, draftGain: 1.08, defendTendency: 0.58, helmetColor: 0xe5e7eb, helmetStripe: 0xdc2626 }, // Marcus Sato #88 (late braker!)
-            { wetSkill: 0.91, consistency: 0.97, brakeConf: 0.96, draftGain: 0.98, defendTendency: 0.48, helmetColor: 0xdc2626, helmetStripe: 0xf8fafc }  // Julian Mercer #23 (smooth clean racer)
-        ];
-        const persona = PERSONAS[idx % PERSONAS.length];
-
         const topSpeed = typeof cfg.topSpeed === 'number'
             ? cfg.topSpeed
             : (78.5 + (cfg.skill || 0.9) * 14.5); // ~90.8..92.4 m/s (~327..333 km/h) competitive GT3 pack!
@@ -454,12 +718,17 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             radius: CIRCUIT_CONSTANTS.CAR_COLLISION_RADIUS,
             root,
             chassis,
+            headPivot,
+            flameGroup,
             modelGroup: null,
             pivots: { fl: pivotFL, fr: pivotFR, rl: pivotRL, rr: pivotRR },
             spins: { fl: spinFL, fr: spinFR, rl: spinRL, rr: spinRR },
             materials: {
                 paint: matPaint,
                 caliper: matCaliper,
+                rotor: matRotor,
+                rainLed: matRainLed,
+                flame: matFlame,
                 headlight: matHeadlight,
                 taillight: matTaillight,
                 beam: matBeam
@@ -609,7 +878,7 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             } else if (n.startsWith('caliper_')) {
                 node.material = racer.materials.caliper;
             } else if (n.startsWith('rotor_')) {
-                node.material = matSharedRotor;
+                node.material = racer.materials.rotor;
             } else if (n.startsWith('rim_')) {
                 node.material = matSharedRim;
             } else if (n.startsWith('tire_')) {
@@ -748,6 +1017,7 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
     let countdownRedLights = 0;
     let countdownHoldDuration = 1.05;
     let raceTimeMs = 0.0;
+    let visualClockSec = 0.0;
     let raceActive = false;
     let isInternalBusSync = false;
     let seqSteppedExternally = false;
@@ -801,13 +1071,53 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         return Boolean(preset && preset.headlightsOn);
     }
 
-    function applyRacerLightsVisuals(racer, headlightsOn, dt) {
+    function applyRacerLightsVisuals(racer, headlightsOn, dt, isWet = false) {
         const isBraking = racer.braking > 0.05;
         const brakeIntensity = clamp(racer.braking, 0.0, 1.0);
         racer.materials.headlight.emissiveIntensity = headlightsOn ? 6.0 : 0.75;
         racer.materials.taillight.emissiveIntensity = isBraking
             ? (3.0 + brakeIntensity * 9.5)
             : (headlightsOn ? 3.2 : 1.0);
+
+        // Per-rival blackbody carbon-ceramic brake rotor glow
+        const rotorMat = racer.materials.rotor;
+        if (rotorMat) {
+            if (rotorMat.userData && rotorMat.userData.uBrakeTemp) {
+                rotorMat.userData.uBrakeTemp.value = racer.brakeTemp;
+            } else if ('emissiveIntensity' in rotorMat) {
+                rotorMat.emissive.setHex(0xff4d0a);
+                rotorMat.emissiveIntensity = Math.pow(racer.brakeTemp, 1.35) * 3.6;
+            }
+        }
+
+        // FIA pulsing central rear rain LED strip in wet weather (visible even in trough, runs in FREE_ROAM & RACING!)
+        if (racer.materials.rainLed) {
+            if (isWet) {
+                const pulse = Math.sin(visualClockSec * 22.0 + racer.index * 1.4) > -0.25 ? 7.8 : 2.2;
+                racer.materials.rainLed.emissiveIntensity = pulse;
+            } else {
+                racer.materials.rainLed.emissiveIntensity = 0.0;
+            }
+        }
+
+        // Subtle shift/downshift exhaust backfire flames
+        if (racer.flameGroup && racer.materials.flame) {
+            const active = racer.backfireTimer > 0.005;
+            racer.flameGroup.visible = active;
+            if (active) {
+                const flicker = 0.75 + Math.random() * 0.55;
+                const sc = clamp(racer.backfireTimer / 0.12, 0.35, 1.15) * flicker;
+                racer.flameGroup.scale.set(0.85, 0.85, sc);
+                racer.materials.flame.opacity = clamp(sc * 0.85, 0.0, 0.92);
+            } else {
+                racer.materials.flame.opacity = 0.0;
+            }
+        }
+
+        // Seated driver helmet subtly turns into corners with steerAngle!
+        if (racer.headPivot) {
+            racer.headPivot.rotation.y = clamp(racer.steerAngle * 0.75, -0.34, 0.34);
+        }
 
         const targetBeamOpacity = headlightsOn ? 0.22 : 0.0;
         const nextOpacity = racer.materials.beam.uniforms.uOpacity.value +
@@ -1301,7 +1611,7 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             racer.root.position.set(racer.x, surf.groundY, racer.z);
             racer.root.rotation.set(0, racer.yaw, 0);
             racer.chassis.rotation.set(-0.005 + idleVib, 0, idleVib * 0.6);
-            applyRacerLightsVisuals(racer, headlightsOn, dt);
+            applyRacerLightsVisuals(racer, headlightsOn, dt, isWet);
             return;
         }
 
@@ -1312,7 +1622,7 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             racer.throttle = 0.85;
             updateVirtualGearbox(racer, dt, 0.0);
             racer.chassis.rotation.set(0.010, 0, 0);
-            applyRacerLightsVisuals(racer, headlightsOn, dt);
+            applyRacerLightsVisuals(racer, headlightsOn, dt, isWet);
             return;
         }
 
@@ -1585,7 +1895,7 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         racer.suspPitch += (targetSuspPitch - racer.suspPitch) * expAlpha(12.0, dt);
         racer.suspRoll += (targetSuspRoll - racer.suspRoll) * expAlpha(12.0, dt);
 
-        applyRacerLightsVisuals(racer, headlightsOn, dt);
+        applyRacerLightsVisuals(racer, headlightsOn, dt, isWet);
     }
 
     function resolveFleetCollisionsAndGround(dt, playerState) {
@@ -1807,6 +2117,7 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
     function update(dt, playerState = null, raceState = null) {
         if (!(dt > 0)) return;
         const safeDt = Math.min(dt, 0.05);
+        visualClockSec += safeDt;
 
         const busState = bus.getState ? bus.getState() : null;
         if (raceState) {
