@@ -248,23 +248,26 @@ export function createShaderSystem(simBus = SimBus) {
 
         function applyBloomTuning(key) {
             const cinema = cinemaGradeEnabled;
-            bloomPass.radius = cinema ? 0.40 : 0.28;
             if (key === 'night') {
-                bloomPass.strength = cinema ? 0.30 : 0.24;
-                bloomPass.threshold = cinema ? 1.28 : 1.48;
-                speedPass.uniforms.uVignette.value = cinema ? 0.30 : 0.26;
+                bloomPass.radius = cinema ? 0.34 : 0.28;
+                bloomPass.strength = cinema ? 0.28 : 0.22;
+                bloomPass.threshold = cinema ? 1.38 : 1.52;
+                speedPass.uniforms.uVignette.value = cinema ? 0.30 : 0.25;
             } else if (key === 'sunset') {
-                bloomPass.strength = cinema ? 0.22 : 0.15;
-                bloomPass.threshold = cinema ? 1.74 : 1.82;
+                bloomPass.radius = cinema ? 0.28 : 0.22;
+                bloomPass.strength = cinema ? 0.16 : 0.12;
+                bloomPass.threshold = cinema ? 2.08 : 2.18;
                 speedPass.uniforms.uVignette.value = cinema ? 0.26 : 0.22;
             } else if (key === 'rain') {
-                bloomPass.strength = cinema ? 0.24 : 0.18;
-                bloomPass.threshold = cinema ? 1.50 : 1.66;
-                speedPass.uniforms.uVignette.value = cinema ? 0.28 : 0.25;
+                bloomPass.radius = cinema ? 0.30 : 0.24;
+                bloomPass.strength = cinema ? 0.22 : 0.17;
+                bloomPass.threshold = cinema ? 1.52 : 1.66;
+                speedPass.uniforms.uVignette.value = cinema ? 0.28 : 0.24;
             } else {
-                bloomPass.strength = cinema ? 0.18 : 0.14;
-                bloomPass.threshold = cinema ? 1.82 : 1.94;
-                speedPass.uniforms.uVignette.value = cinema ? 0.22 : 0.19;
+                bloomPass.radius = cinema ? 0.24 : 0.20;
+                bloomPass.strength = cinema ? 0.13 : 0.10;
+                bloomPass.threshold = cinema ? 1.98 : 2.08;
+                speedPass.uniforms.uVignette.value = cinema ? 0.21 : 0.18;
             }
         }
 
@@ -543,14 +546,14 @@ export function createShaderSystem(simBus = SimBus) {
                     vec3 paintViewD = normalize(vViewPosition);
                     float paintNdv = clamp(abs(dot(paintViewN, paintViewD)), 0.0, 1.0);
 
-                    // Deep liquid-ruby automotive Fresnel flop: rich dark-crimson edges + golden-hour grazing reflection kiss
+                    // Deep liquid-ruby automotive Fresnel flop: rich dark-crimson edges + golden-hour grazing reflection ribbon
                     float flopLobe = pow(1.0 - paintNdv, 2.0) * smoothstep(0.06, 0.78, paintNdv);
-                    float skyRimLobe = pow(1.0 - paintNdv, 3.8);
-                    vec3 coreColor = diffuseColor.rgb * mix(0.48, 0.98, pow(paintNdv, 0.72));
-                    vec3 warmPearlFlop = diffuseColor.rgb * mix(vec3(1.18, 1.06, 0.92), vec3(1.32, 1.04, 0.82), uSunsetMix);
-                    vec3 rimTint = mix(vec3(0.72, 0.84, 1.0), vec3(1.0, 0.66, 0.30), clamp(uSunsetMix, 0.0, 1.0));
-                    diffuseColor.rgb = mix(coreColor, warmPearlFlop, flopLobe * 0.26);
-                    diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, rimTint, 0.28), skyRimLobe * (0.14 + 0.16 * uCinemaGrade));
+                    float skyRimLobe = pow(1.0 - paintNdv, 3.6);
+                    vec3 coreColor = diffuseColor.rgb * mix(0.46, 0.98, pow(paintNdv, 0.72));
+                    vec3 warmPearlFlop = diffuseColor.rgb * mix(vec3(1.16, 1.04, 0.90), vec3(1.28, 0.96, 0.68), uSunsetMix);
+                    vec3 rimTint = mix(vec3(0.72, 0.84, 1.0), vec3(1.0, 0.58, 0.22), clamp(uSunsetMix, 0.0, 1.0));
+                    diffuseColor.rgb = mix(coreColor, warmPearlFlop, flopLobe * 0.28);
+                    diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, rimTint, 0.34), skyRimLobe * (0.14 + 0.18 * uCinemaGrade + 0.08 * uSunsetMix));
 
                     // Anti-aliased 3D-projected circular micro-flakes (fwidth distance attenuation, zero salt-and-pepper shimmer)
                     vec2 flakeProj = mat2(0.84, -0.54, 0.54, 0.84) * vec2(vPaintLocalPos.x + vPaintLocalPos.z * 0.78, vPaintLocalPos.y + vPaintLocalPos.z * 0.62);
@@ -628,20 +631,23 @@ export function createShaderSystem(simBus = SimBus) {
             side
         });
 
+        const uCockpitView = { value: 0.0 };
         mat.userData.uTime = sharedUniforms.uTime;
         mat.userData.uWetness = sharedUniforms.uWetness;
         mat.userData.uWindStrength = sharedUniforms.uWindStrength;
         mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
         mat.userData.uNightMix = sharedUniforms.uNightMix;
-        mat.userData.shaderKey = 'apex_car_glass_v2';
+        mat.userData.uCockpitView = uCockpitView;
+        mat.userData.shaderKey = 'apex_car_glass_v3';
 
-        mat.customProgramCacheKey = () => 'apex_car_glass_v2';
+        mat.customProgramCacheKey = () => 'apex_car_glass_v3';
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
             shader.uniforms.uWindStrength = sharedUniforms.uWindStrength;
             shader.uniforms.uSunsetMix = sharedUniforms.uSunsetMix;
             shader.uniforms.uNightMix = sharedUniforms.uNightMix;
+            shader.uniforms.uCockpitView = uCockpitView;
 
             shader.vertexShader = shader.vertexShader
                 .replace(
@@ -670,6 +676,7 @@ export function createShaderSystem(simBus = SimBus) {
                     uniform float uWindStrength;
                     uniform float uSunsetMix;
                     uniform float uNightMix;
+                    uniform float uCockpitView;
                     varying vec3 vGlassLocalPos;
                     varying vec3 vGlassWorldNormal;
 
@@ -685,12 +692,15 @@ export function createShaderSystem(simBus = SimBus) {
                     float glassNdv = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
                     float glassFresnel = pow(1.0 - glassNdv, 3.0);
 
-                    // Grazing cyan-indigo optical polarizer tint
+                    // Grazing cyan-indigo optical polarizer tint (crystal-clear in 1st-person cockpit — zero milky haze!)
                     vec3 polarCyan = vec3(0.06, 0.24, 0.36);
                     vec3 polarIndigo = vec3(0.24, 0.16, 0.48);
                     vec3 polarTint = mix(polarCyan, polarIndigo, smoothstep(0.15, 0.90, glassFresnel));
-                    diffuseColor.rgb = mix(diffuseColor.rgb, polarTint, 0.32 + glassFresnel * 0.56);
-                    diffuseColor.a = clamp(diffuseColor.a * mix(0.76, 1.48, glassFresnel), 0.18, 0.84);
+                    float extTintAmt = mix(0.32 + glassFresnel * 0.56, 0.06 + glassFresnel * 0.18, uCockpitView);
+                    diffuseColor.rgb = mix(diffuseColor.rgb, polarTint, extTintAmt);
+                    float extAlpha = clamp(diffuseColor.a * mix(0.76, 1.48, glassFresnel), 0.18, 0.84);
+                    float cockpitAlpha = clamp(diffuseColor.a * mix(0.24, 0.62, glassFresnel), 0.04, 0.22);
+                    diffuseColor.a = mix(extAlpha, cockpitAlpha, uCockpitView);
 
                     #ifdef USE_CLEARCOAT
                     if (uWetness > 0.44) {
@@ -1135,12 +1145,13 @@ export function createShaderSystem(simBus = SimBus) {
                                            * smoothstep(0.0, 0.06, projUv.y) * (1.0 - smoothstep(0.94, 1.0, projUv.y));
                             vec3 reflCol = texture2D(uPlanarReflTex, reflUv).rgb;
                             float ndvP = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
-                            float fresnelP = 0.04 + 0.96 * pow(1.0 - ndvP, 3.3);
-                            float sheenWeight = mix(0.14, 0.52, smoothstep(0.06, 0.45, wetR));
-                            sheenWeight = mix(sheenWeight, 0.78, puddleBoost);
-                            float reflMix = clamp(fresnelP * sheenWeight * planeValid * edgeFade * uPlanarReflStrength, 0.0, 0.72);
-                            // Soft-knee blend preserves crisp shadows under tires while gleaming with golden car/gantry reflections
-                            outgoingLight = mix(outgoingLight, reflCol * 0.96, reflMix);
+                            float fresnelP = 0.04 + 0.96 * pow(1.0 - ndvP, 3.0);
+                            float dampLift = max(smoothstep(0.06, 0.42, wetR), clamp(uNightMix * 0.52 + uSunsetMix * 0.58, 0.0, 0.72));
+                            float sheenWeight = mix(0.18, 0.60, dampLift);
+                            sheenWeight = mix(sheenWeight, 0.86, puddleBoost);
+                            float reflMix = clamp(fresnelP * sheenWeight * planeValid * edgeFade * uPlanarReflStrength, 0.0, 0.80);
+                            // Soft-knee blend preserves crisp shadows under tires while gleaming with golden sky, gantry & LED floodlight reflections
+                            outgoingLight = mix(outgoingLight, reflCol * (0.98 + 0.08 * clamp(uNightMix + uSunsetMix, 0.0, 1.0)), reflMix);
                         }
                     }
                     #include <opaque_fragment>`
