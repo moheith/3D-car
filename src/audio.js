@@ -918,29 +918,34 @@ export function createAudioSystem(simBus = SimBus) {
             const atten = clamp(0.28 * Math.pow(6.5 / Math.max(3.8, dist), 1.38), 0.0, 0.34);
             const cutoff = clamp(3200.0 - dist * 24.0, 380.0, 3200.0);
 
-            // Estimate rival engine RPM + Doppler pitch shift
+            // Estimate rival engine RPM + physically exact real-dt Doppler shift
             const rSpeed = typeof r.speed === 'number' ? Math.abs(r.speed) : (typeof r.speedKmh === 'number' ? Math.abs(r.speedKmh) / 3.6 : 45.0);
             const rRpm = typeof r.rpm === 'number' ? r.rpm : (2400.0 + clamp(rSpeed / 85.0, 0.0, 1.0) * 5800.0);
+            const rThrottle = typeof r.throttle === 'number' ? clamp(r.throttle, 0.0, 1.0) : 0.7;
+            const loadGain = 0.68 + 0.36 * rThrottle;
+            const loadCutoff = cutoff * (0.72 + 0.36 * rThrottle);
             let doppler = 1.0;
             const rKey = r.id || rIdx;
-            if (voice.hasPrev && voice.racerId === rKey) {
-                const vRadial = clamp((dist - voice.lastDist) / 0.016, -65.0, 65.0);
-                doppler = clamp(343.0 / (343.0 + vRadial), 0.78, 1.26);
+            if (voice.hasPrev && voice.racerId === rKey && typeof voice.lastTime === 'number') {
+                const realDt = clamp(now - voice.lastTime, 0.004, 0.12);
+                const vRadial = clamp((dist - voice.lastDist) / realDt, -75.0, 75.0);
+                doppler = clamp(343.0 / (343.0 + vRadial), 0.76, 1.28);
             }
             voice.racerId = rKey;
             voice.lastX = px;
             voice.lastZ = pz;
             voice.lastDist = dist;
+            voice.lastTime = now;
             voice.hasPrev = true;
 
-            const rate = clamp((rRpm / 3600.0) * doppler, 0.52, 2.65);
+            const rate = clamp((rRpm / 3600.0) * doppler, 0.48, 2.75);
 
-            voice.src.playbackRate.setTargetAtTime(rate, now, 0.04);
-            voice.filter.frequency.setTargetAtTime(cutoff, now, 0.05);
+            voice.src.playbackRate.setTargetAtTime(rate, now, 0.032);
+            voice.filter.frequency.setTargetAtTime(clamp(loadCutoff, 320.0, 3800.0), now, 0.045);
             if (voice.panner) {
                 voice.panner.pan.setTargetAtTime(pan, now, 0.04);
             }
-            voice.gain.gain.setTargetAtTime(atten, now, 0.05);
+            voice.gain.gain.setTargetAtTime(atten * loadGain, now, 0.045);
         }
     }
 

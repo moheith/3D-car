@@ -1519,7 +1519,8 @@ export async function init() {
         _playerStateAI.x = carEntity.carRoot.position.x;
         _playerStateAI.z = carEntity.carRoot.position.z;
         _playerStateAI.vx = physics.state.vx;
-        _playerStateAI.speed = physics.state.vx;
+        _playerStateAI.vy = physics.state.vy;
+        _playerStateAI.speed = Math.hypot(physics.state.vx || 0, physics.state.vy || 0);
         _playerStateAI.isWalking = (playerMode === 'walking');
 
         aiRacers.update(dt, _playerStateAI);
@@ -1648,32 +1649,50 @@ export async function init() {
             }
         }
 
-        // Nearby AI rival tire water-spray rooster tails in storm rain
-        if (isWetSurface && aiRacers && Array.isArray(aiRacers.racers)) {
+        // Nearby AI rival rear tire water-spray rooster tails (rain), slide smoke & off-track gravel dust
+        if (aiRacers && Array.isArray(aiRacers.racers)) {
             aiSprayEmitTimer += dt;
-            if (aiSprayEmitTimer >= 0.075) {
+            if (aiSprayEmitTimer >= 0.060) {
                 aiSprayEmitTimer = 0.0;
                 const camP = camera.position;
                 for (let ri = 0; ri < aiRacers.racers.length; ri++) {
                     const r = aiRacers.racers[ri];
-                    if (!r || !r.root || !r.root.visible || Math.abs(r.speedKmh || 0) < 25) continue;
+                    if (!r || !r.root || !r.root.visible || Math.abs(r.speedKmh || 0) < 22) continue;
                     const dx = r.root.position.x - camP.x;
                     const dz = r.root.position.z - camP.z;
-                    if (dx * dx + dz * dz > 4900.0) continue; // > 70m away
+                    if (dx * dx + dz * dz > 6400.0) continue; // > 80m away
                     const rYaw = r.root.rotation.y;
-                    const fwdX = Math.sin(rYaw);
-                    const fwdZ = Math.cos(rYaw);
+                    // Car forward in Three.js is (-sin(yaw), -cos(yaw)) — FIXED from inverted 180 deg bug!
+                    const fwdX = -Math.sin(rYaw);
+                    const fwdZ = -Math.cos(rYaw);
                     const sideX = Math.cos(rYaw);
                     const sideZ = -Math.sin(rYaw);
-                    const sInt = clamp((Math.abs(r.speedKmh) - 18) / 110.0, 0.35, 1.15);
-                    _particleVel.set(-fwdX * 2.8, 1.0 + sInt * 0.85, -fwdZ * 2.8);
-                    const baseRx = r.root.position.x - fwdX * 1.65;
-                    const baseRz = r.root.position.z - fwdZ * 1.65;
-                    const baseRy = r.root.position.y + 0.18;
-                    _smokePos.set(baseRx - sideX * 0.82, baseRy, baseRz - sideZ * 0.82);
-                    env.emitParticles('spray', _smokePos, _particleVel, sInt * 0.65);
-                    _smokePos.set(baseRx + sideX * 0.82, baseRy, baseRz + sideZ * 0.82);
-                    env.emitParticles('spray', _smokePos, _particleVel, sInt * 0.65);
+                    const baseRx = r.root.position.x - fwdX * 1.50;
+                    const baseRz = r.root.position.z - fwdZ * 1.50;
+                    const baseRy = r.root.position.y + 0.16;
+
+                    if (isWetSurface && r.surfaceType !== 'gravel' && r.surfaceType !== 'grass') {
+                        const sInt = clamp((Math.abs(r.speedKmh) - 18) / 110.0, 0.32, 1.05);
+                        _particleVel.set(-fwdX * 3.0, 0.78 + sInt * 0.75, -fwdZ * 3.0);
+                        _smokePos.set(baseRx - sideX * 0.82, baseRy, baseRz - sideZ * 0.82);
+                        env.emitParticles('spray', _smokePos, _particleVel, sInt * 0.72);
+                        _smokePos.set(baseRx + sideX * 0.82, baseRy, baseRz + sideZ * 0.82);
+                        env.emitParticles('spray', _smokePos, _particleVel, sInt * 0.72);
+                    } else if (r.surfaceType === 'gravel' || r.surfaceType === 'grass') {
+                        const gInt = clamp(Math.abs(r.speedKmh) / 90.0, 0.35, 1.25);
+                        _particleVel.set(-fwdX * 2.2, 0.55 + gInt * 0.45, -fwdZ * 2.2);
+                        _smokePos.set(baseRx - sideX * 0.82, baseRy - 0.04, baseRz - sideZ * 0.82);
+                        env.emitParticles('dust', _smokePos, _particleVel, gInt * 0.55);
+                        _smokePos.set(baseRx + sideX * 0.82, baseRy - 0.04, baseRz + sideZ * 0.82);
+                        env.emitParticles('dust', _smokePos, _particleVel, gInt * 0.55);
+                    } else if (r.isSliding) {
+                        const smInt = clamp(Math.abs(r.slipAngle || 0.15) * 3.2, 0.35, 0.95);
+                        _particleVel.set(-fwdX * 1.4, 0.32, -fwdZ * 1.4);
+                        _smokePos.set(baseRx - sideX * 0.82, baseRy - 0.06, baseRz - sideZ * 0.82);
+                        env.emitParticles('smoke', _smokePos, _particleVel, smInt * 0.65);
+                        _smokePos.set(baseRx + sideX * 0.82, baseRy - 0.06, baseRz + sideZ * 0.82);
+                        env.emitParticles('smoke', _smokePos, _particleVel, smInt * 0.65);
+                    }
                 }
             }
         }
