@@ -132,7 +132,8 @@ const RIM_MESH_NAMES = new Set([
     'rim_fl', 'rim_fr', 'rim_rl', 'rim_rr',
     'rim_spokes_fl', 'rim_spokes_fr', 'rim_spokes_rl', 'rim_spokes_rr'
 ]);
-const TIRE_MESH_NAMES = new Set(['tire_fl', 'tire_fr', 'tire_rl', 'tire_rr', 'wipers']);
+const TIRE_MESH_NAMES = new Set(['tire_fl', 'tire_fr', 'tire_rl', 'tire_rr']);
+const WIPER_TRIM_NAMES = new Set(['wipers']);
 const ROTOR_MESH_NAMES = new Set(['rotor_fl', 'rotor_fr', 'rotor_rl', 'rotor_rr']);
 const CALIPER_MESH_NAMES = new Set(['caliper_fl', 'caliper_fr', 'caliper_rl', 'caliper_rr']);
 const YELLOW_EMBLEM_NAMES = new Set([
@@ -509,6 +510,13 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         color: 0x262930,
         roughness: 0.64,
         metalness: 0.08
+    });
+
+    const matWiperTrim = new THREE.MeshStandardMaterial({
+        name: 'ApexWiperTrim',
+        color: 0x16181e,
+        roughness: 0.42,
+        metalness: 0.28
     });
 
     const matBlue = new THREE.MeshStandardMaterial({
@@ -1372,6 +1380,8 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
             node.material = matRim;
         } else if (TIRE_MESH_NAMES.has(name)) {
             node.material = matTire;
+        } else if (WIPER_TRIM_NAMES.has(name)) {
+            node.material = matWiperTrim;
         } else if (ROTOR_MESH_NAMES.has(name)) {
             node.material = matRotor;
         } else if (CALIPER_MESH_NAMES.has(name)) {

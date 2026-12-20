@@ -829,27 +829,21 @@ def build_fia_helmet_and_gear(arm_obj):
     obj_cl.data.materials.append(mat_balaclava)
     _bind_object_to_bone(obj_cl, arm_obj, "Spine2")
 
-    # 4B. Driver_Suit_Chest_Insert: fills open RPM tuxedo lapel gap into a seamless zipped FIA racing suit!
-    mat_suit_red = bpy.data.materials.new("Mat_Suit_Rosso_Solid")
-    mat_suit_red.use_nodes = True
-    bsdf_sr = mat_suit_red.node_tree.nodes.get("Principled BSDF")
-    bsdf_sr.inputs["Base Color"].default_value = (0.36, 0.012, 0.015, 1.0)
-    bsdf_sr.inputs["Roughness"].default_value = 0.78
-
+    # 4B. Driver_Suit_Chest_Insert: covers exact Wolf3D_Outfit_Top vest max_y (0.159..0.151) symmetrically!
     bm_ch = bmesh.new()
     ch_rings = []
     for zi, rx, y_front in [
-        (1.030, 0.120, 0.104),
-        (1.160, 0.118, 0.112),
-        (1.300, 0.124, 0.122),
-        (1.425, 0.116, 0.114),
-        (1.515, 0.088, 0.086),
+        (1.030, 0.105, 0.161),
+        (1.160, 0.106, 0.161),
+        (1.300, 0.108, 0.157),
+        (1.425, 0.102, 0.152),
+        (1.515, 0.078, 0.104),
     ]:
         ring = []
         for s in range(13):
             t = (s / 12.0) * 2.0 - 1.0
             px = t * rx
-            py = y_front - 0.036 * (t * t)
+            py = y_front - 0.042 * (t * t)
             ring.append(bm_ch.verts.new(Vector((px, py, zi))))
         ch_rings.append(ring)
     for r in range(len(ch_rings) - 1):
@@ -870,7 +864,13 @@ def build_fia_helmet_and_gear(arm_obj):
     res_zp = bmesh.ops.create_cube(bm_zp, size=1.0)
     for v in res_zp["verts"]:
         tz = 0.5 + v.co.z
-        v.co = Vector((v.co.x * 0.012, 0.116 + 0.008 * math.sin(tz * math.pi) + v.co.y * 0.006, 1.045 + tz * 0.455))
+        # Match exact curved front chest insert profile so full silver zipper stays 100% visible!
+        z_v = 1.045 + tz * 0.455
+        if z_v < 1.42:
+            y_base = 0.165 - 0.009 * ((z_v - 1.045) / 0.375)
+        else:
+            y_base = 0.156 - 0.048 * ((z_v - 1.42) / 0.085)
+        v.co = Vector((v.co.x * 0.012, y_base + v.co.y * 0.006, z_v))
     me_zp = bpy.data.meshes.new("Driver_Suit_Zip_Mesh")
     bm_zp.to_mesh(me_zp)
     bm_zp.free()

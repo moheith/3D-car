@@ -3240,58 +3240,7 @@ export function createShaderSystem(simBus = SimBus) {
     }
 
     // ------------------------------------------------------------------------
-    // O. EXPANDING ASPHALT PUDDLE RAINDROP SPLASH RINGS
-    // ------------------------------------------------------------------------
-    function createSplashRingMaterial() {
-        return new THREE.ShaderMaterial({
-            name: 'ApexSplashRingMat',
-            uniforms: {
-                uTime: sharedUniforms.uTime,
-                uOpacity: { value: 0.22 }
-            },
-            vertexShader: /* glsl */`
-                uniform float uTime;
-                varying vec2 vUv;
-                varying float vLife;
-                void main() {
-                    vUv = uv;
-                    float seed = 0.0;
-                    #ifdef USE_INSTANCING
-                        seed = instanceMatrix[3][0] * 1.73 + instanceMatrix[3][2] * 2.91;
-                    #endif
-                    float life = fract(uTime * 1.55 + seed);
-                    vLife = life;
-                    vec3 p = position * (0.15 + life * 1.15);
-                    vec4 mv = modelViewMatrix * vec4(p, 1.0);
-                    #ifdef USE_INSTANCING
-                        mv = modelViewMatrix * instanceMatrix * vec4(p, 1.0);
-                    #endif
-                    gl_Position = projectionMatrix * mv;
-                }
-            `,
-            fragmentShader: /* glsl */`
-                uniform float uOpacity;
-                varying vec2 vUv;
-                varying float vLife;
-                void main() {
-                    float d = length(vUv - 0.5) * 2.0;
-                    float ring = exp(-pow((d - 0.74) / 0.16, 2.0));
-                    float fade = (1.0 - vLife) * (1.0 - vLife) * smoothstep(0.0, 0.12, vLife);
-                    float a = ring * fade * uOpacity;
-                    if (a < 0.006) discard;
-                    gl_FragColor = vec4(0.80, 0.88, 0.96, a);
-                }
-            `,
-            transparent: true,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending,
-            polygonOffset: true,
-            polygonOffsetFactor: -3
-        });
-    }
-
-    // ------------------------------------------------------------------------
-    // P. LIT BILLOWING TIRE SMOKE / SPRAY / GRAVEL DUST BILLBOARD SHADER
+    // O. LIT BILLOWING TIRE SMOKE / SPRAY / GRAVEL DUST BILLBOARD SHADER
     // ------------------------------------------------------------------------
     function createTireSmokeMaterial(map = null) {
         return new THREE.ShaderMaterial({
@@ -3402,7 +3351,6 @@ export function createShaderSystem(simBus = SimBus) {
         createGrassBladeMaterial,
         createWildflowerMaterial,
         createGpuRainMaterial,
-        createSplashRingMaterial,
         createTireSmokeMaterial,
         createLedTickerMaterial,
         enhanceSkyboxMaterial,

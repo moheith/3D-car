@@ -1288,14 +1288,15 @@ export async function init() {
             }
             camera.up.set(0, 1, 0);
 
-            _eyeLocal.set(0, 0.82, -0.90);
+            // Clear wiper cowl completely while framing sculpted front hood & track apex
+            _eyeLocal.set(0, 0.92, -1.18);
             carChassis.localToWorld(camera.position.copy(_eyeLocal));
 
             const lookYaw = clamp(driveLookYaw, -1.25, 1.25);
             const lookPitch = clamp(driveLookPitch, -0.35, 0.45);
             _lookLocal.set(
                 -Math.sin(lookYaw) * 22.0,
-                0.68 - Math.sin(lookPitch) * 14.0,
+                0.76 - Math.sin(lookPitch) * 14.0,
                 -22.0 * Math.cos(lookYaw)
             );
             carChassis.localToWorld(_lookTarget.copy(_lookLocal));
