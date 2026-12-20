@@ -686,7 +686,7 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
 
         const headlightSpot = new THREE.SpotLight(0xfff5e0, 0, 56, Math.PI * 0.24, 0.60, 1.5);
         headlightSpot.castShadow = false;
-        headlightSpot.visible = false; // Gated off in Day/Eco to avoid wasted fragment ALU!
+        headlightSpot.visible = true; // Keep NUM_SPOT_LIGHTS constant across weather switches (zero shader recompile stall!)
         headlightSpot.position.set(0, 0.62, -1.95);
         headlightSpot.target.position.set(0, 0.0, -22.0);
         chassis.add(beamL, beamR, headlightSpot, headlightSpot.target);
@@ -1128,7 +1128,6 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         racer.beams[0].visible = showBeams;
         racer.beams[1].visible = showBeams;
         const useSpot = headlightsOn && !ecoModeActive;
-        racer.headlightSpot.visible = useSpot;
         racer.headlightSpot.intensity = useSpot ? 26.0 : 0.0;
     }
 

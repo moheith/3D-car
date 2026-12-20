@@ -6311,6 +6311,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         if (typeof hooks.updateWeatherShaderUniforms === 'function') {
             hooks.updateWeatherShaderUniforms(preset.wetness, elapsedTime, null, key);
         }
+        planarForceRefresh = true;
     }
 
     let currentCrowdDensity = 1.0;
@@ -6550,6 +6551,9 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     // Half-Res Planar Road Reflection Pass (oblique near-plane clip, zero per-frame heap allocation)
     let planarReflEnabled = false;
     let planarReflRT = null;
+    let planarForceRefresh = true;
+    let planarFrameCounter = 0;
+    const _lastPlanarCamPos = new THREE.Vector3(1e9, 1e9, 1e9);
     const _reflCam = new THREE.PerspectiveCamera();
     const _reflPlane = new THREE.Plane();
     const _reflNormal = new THREE.Vector3(0, 1, 0);
@@ -6567,6 +6571,45 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         0, 0, 0, 1
     );
     const _reflHiddenList = [];
+    const _microCullList = [];
+
+    function setReflectionMicroCull(hide) {
+        if (hide) {
+            _microCullList.length = 0;
+            for (const obj of [smokeInst, gravelInst, rainLines, nightCameraFlashes, birdFlockInst, crowdGroup, wavingFlagsInst, bucketSeatsInst]) {
+                if (obj && obj.visible) {
+                    obj.visible = false;
+                    _microCullList.push(obj);
+                }
+            }
+            for (let i = 0; i < scalableForestMeshes.length; i++) {
+                const entry = scalableForestMeshes[i];
+                if (entry.tier === 'outer' && entry.inst && entry.inst.visible) {
+                    entry.inst.visible = false;
+                    _microCullList.push(entry.inst);
+                }
+            }
+            for (let i = 0; i < scalableGrassMeshes.length; i++) {
+                const inst = scalableGrassMeshes[i].inst;
+                if (inst && inst.visible) {
+                    inst.visible = false;
+                    _microCullList.push(inst);
+                }
+            }
+            for (let i = 0; i < scalableWildflowerMeshes.length; i++) {
+                const inst = scalableWildflowerMeshes[i].inst;
+                if (inst && inst.visible) {
+                    inst.visible = false;
+                    _microCullList.push(inst);
+                }
+            }
+        } else {
+            for (let i = 0; i < _microCullList.length; i++) {
+                _microCullList[i].visible = true;
+            }
+            _microCullList.length = 0;
+        }
+    }
 
     function ensurePlanarRT() {
         if (planarReflRT || !renderer || typeof THREE.WebGLRenderTarget !== 'function') return planarReflRT;
@@ -6603,6 +6646,17 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         _reflCamWorldPos.setFromMatrixPosition(camera.matrixWorld);
         if (_reflCamWorldPos.y <= planeY + 0.08) return false;
 
+        // Zero-quality-loss cadence: reuse planar puddle RT on alternating frames when camera is steady
+        // (dry subtle sheen refreshes 1/3 frames; wet/sunset refreshes 1/2 frames; immediate on weather/jump!)
+        planarFrameCounter += 1;
+        const camMovedSq = _reflCamWorldPos.distanceToSquared(_lastPlanarCamPos);
+        const cadence = wetStrength >= 0.5 ? 2 : 3;
+        if (!planarForceRefresh && camMovedSq < 4.0 && (planarFrameCounter % cadence) !== 0) {
+            return true;
+        }
+        planarForceRefresh = false;
+        _lastPlanarCamPos.copy(_reflCamWorldPos);
+
         _reflNormal.set(0, 1, 0);
         _reflPlane.setFromNormalAndCoplanarPoint(_reflNormal, _reflLookTarget.set(0, planeY, 0));
 
@@ -6611,7 +6665,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         _reflCam.fov = camera.fov;
         _reflCam.aspect = camera.aspect;
         _reflCam.near = camera.near;
-        _reflCam.far = camera.far;
+        _reflCam.far = Math.min(camera.far, 1250.0);
         _reflCam.position.copy(_reflView).add(_reflLookTarget.set(0, planeY, 0));
 
         _reflRotation.extractRotation(camera.matrixWorld);
@@ -6642,14 +6696,15 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         pe[10] = _reflClipPlane.z + 1.0 - 0.002;
         pe[14] = _reflClipPlane.w;
 
-        // Hide road & flat overlays to prevent self-reflection feedback
+        // Hide road & flat overlays + sub-pixel grass/wildflower/particle noise to prevent feedback & slash reflection tris
         _reflHiddenList.length = 0;
-        for (const obj of [trackMesh, pitMesh, trackLineMesh, pitLineMesh, pitBoxBarsInst, fiaApronMesh, dynSkidInst, rainLines, nightCameraFlashes]) {
+        for (const obj of [trackMesh, pitMesh, trackLineMesh, pitLineMesh, pitBoxBarsInst, fiaApronMesh, dynSkidInst]) {
             if (obj && obj.visible) {
                 obj.visible = false;
                 _reflHiddenList.push(obj);
             }
         }
+        setReflectionMicroCull(true);
         if (currentGroundedSkybox) currentGroundedSkybox.position.y = 0;
 
         const prevRT = renderer.getRenderTarget();
@@ -6661,6 +6716,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         renderer.setRenderTarget(prevRT);
         if (renderer.shadowMap) renderer.shadowMap.autoUpdate = prevShadowAuto;
 
+        setReflectionMicroCull(false);
         for (let i = 0; i < _reflHiddenList.length; i++) {
             _reflHiddenList[i].visible = true;
         }
@@ -7075,6 +7131,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         setQuality,
         update,
         renderPlanarReflection,
+        setReflectionMicroCull,
         emitSkidmark,
         sunLight,
         emitParticles,

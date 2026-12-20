@@ -292,6 +292,11 @@ export async function init() {
     let cubeRenderTarget = null;
     let cubeCamera = null;
     let cubeReflectTimer = 0.25;
+    let cubeFaceCursor = 0;
+    let cubeLastBakeX = 1e9;
+    let cubeLastBakeZ = 1e9;
+    let cubeLastBakeYaw = 1e9;
+    let cubeDirtyFaces = true;
 
     function ensureCubeReflectionProbe(enabled) {
         if (!enabled) {
@@ -300,7 +305,8 @@ export async function init() {
             }
             return;
         }
-        if (!cubeRenderTarget) {
+        const created = !cubeRenderTarget;
+        if (created) {
             cubeRenderTarget = new THREE.WebGLCubeRenderTarget(256, {
                 type: THREE.HalfFloatType,
                 generateMipmaps: true,
@@ -310,8 +316,10 @@ export async function init() {
             cubeCamera = new THREE.CubeCamera(0.4, 900, cubeRenderTarget);
             cubeCamera.name = 'carRealtimeReflectionProbe';
             scene.add(cubeCamera);
+            cubeReflectTimer = 1.0;
+            cubeFaceCursor = 0;
+            cubeDirtyFaces = true;
         }
-        cubeReflectTimer = 1.0;
         if (carEntity && typeof carEntity.setReflectionMap === 'function') {
             carEntity.setReflectionMap(cubeRenderTarget.texture, Boolean(activeSettings && activeSettings.cinemaGrade));
         }
@@ -585,6 +593,11 @@ export async function init() {
         });
         env.applyWeather(key);
         post.setWeather(key);
+        if (cubeRenderTarget) {
+            cubeDirtyFaces = true;
+            cubeFaceCursor = 0;
+            cubeReflectTimer = 1.0;
+        }
         if (key !== prevKey) {
             hud.showBanner(`ENVIRONMENT: ${preset.label.toUpperCase()}`, '#38bdf8', 1.8);
         }
@@ -1780,20 +1793,57 @@ export async function init() {
             }
         }
 
-        // 7C. Real-Time Dynamic Car Reflection CubeMap Probe (15Hz in GOD / Live Reflections mode)
-        if (activeSettings && activeSettings.realtimeReflections && cubeCamera && carEntity && carEntity.carRoot) {
+        // 7C. Stall-Free Time-Sliced Real-Time Car Reflection CubeMap Probe (1 face/step, 256px HalfFloat!)
+        if (activeSettings && activeSettings.realtimeReflections && cubeCamera && cubeRenderTarget && carEntity && carEntity.carRoot) {
+            const cp = carEntity.carRoot.position;
+            const cYaw = carEntity.carRoot.rotation.y;
+            cubeCamera.position.set(cp.x, cp.y + 0.88, cp.z);
+            const movedDistSq = (cp.x - cubeLastBakeX) * (cp.x - cubeLastBakeX) + (cp.z - cubeLastBakeZ) * (cp.z - cubeLastBakeZ);
+            const turned = Math.abs(wrapAngle(cYaw - cubeLastBakeYaw));
+            const wantsRefresh = cubeDirtyFaces || movedDistSq >= 16.0 || turned >= 0.20;
             cubeReflectTimer += rawDt;
-            if (cubeReflectTimer >= 0.066) {
+
+            const faceCam = cubeCamera.children[cubeFaceCursor];
+            if (wantsRefresh && faceCam && (cubeDirtyFaces || cubeReflectTimer >= 0.045)) {
                 cubeReflectTimer = 0.0;
-                const cp = carEntity.carRoot.position;
-                cubeCamera.position.set(cp.x, cp.y + 0.88, cp.z);
+                cubeDirtyFaces = true;
+                if (cubeCamera.coordinateSystem !== renderer.coordinateSystem) {
+                    cubeCamera.coordinateSystem = renderer.coordinateSystem;
+                    cubeCamera.updateCoordinateSystem();
+                }
                 const prevVis = carEntity.carRoot.visible;
                 const prevAutoSh = renderer.shadowMap.autoUpdate;
+                const prevRT = renderer.getRenderTarget();
+                const prevFace = renderer.getActiveCubeFace();
+                const prevMip = renderer.getActiveMipmapLevel();
+                const prevXr = renderer.xr.enabled;
+                const planarU = shaderSystem?.getUniforms?.()?.uPlanarReflActive;
+                const prevPlanarActive = planarU ? planarU.value : 0.0;
+
                 carEntity.carRoot.visible = false;
                 renderer.shadowMap.autoUpdate = false;
-                cubeCamera.update(renderer, scene);
+                renderer.xr.enabled = false;
+                if (planarU) planarU.value = 0.0;
+                if (env && typeof env.setReflectionMicroCull === 'function') env.setReflectionMicroCull(true);
+                cubeCamera.updateMatrixWorld(true);
+                const isLastFace = (cubeFaceCursor === 5);
+                cubeRenderTarget.texture.generateMipmaps = isLastFace;
+                renderer.setRenderTarget(cubeRenderTarget, cubeFaceCursor);
+                renderer.render(scene, faceCam);
+                renderer.setRenderTarget(prevRT, prevFace, prevMip);
+                renderer.xr.enabled = prevXr;
+                if (isLastFace) {
+                    cubeDirtyFaces = false;
+                    cubeLastBakeX = cp.x;
+                    cubeLastBakeZ = cp.z;
+                    cubeLastBakeYaw = cYaw;
+                    cubeRenderTarget.texture.needsPMREMUpdate = true;
+                }
+                if (env && typeof env.setReflectionMicroCull === 'function') env.setReflectionMicroCull(false);
+                if (planarU) planarU.value = prevPlanarActive;
                 renderer.shadowMap.autoUpdate = prevAutoSh;
                 carEntity.carRoot.visible = prevVis;
+                cubeFaceCursor = (cubeFaceCursor + 1) % 6;
             }
         }
 
