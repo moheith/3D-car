@@ -96,21 +96,61 @@ export const SpeedAberrationVignetteShader = {
             float dist = length(aspectVec);
             vec2 dir = dist > 1e-4 ? (centered / dist) : vec2(0.0);
 
-            // Storm Rain outer-rim refractive lens droplets (only active in actual rain > 0.45, keeps Sunset evening sheen clean!)
+            // Heartfelt-inspired 2-layer outer-rim refractive camera lens teardrops, wet trails & speed airflow sweep
+            // Strictly active in genuine storm rain (uWetness > 0.45) and keeps center sightline crystal clear!
             vec2 sampleUv = vUv;
             float dropGlint = 0.0;
-            if (uWetness > 0.45 && dist > 0.44) {
-                float rimMask = smoothstep(0.44, 0.72, dist) * clamp((uWetness - 0.45) / 0.55, 0.0, 1.0);
-                vec2 dGrid = aspectVec * 15.0 + vec2(0.0, uTime * 0.35);
-                vec2 dCell = floor(dGrid);
-                vec2 dFrac = fract(dGrid) - 0.5;
-                vec2 dRnd = hash22Post(dCell) - 0.5;
-                vec2 dOff = dFrac - dRnd * 0.44;
-                float dLen = length(dOff);
-                float dRad = 0.16 + 0.11 * fract(dRnd.x * 13.7);
-                float dropAlpha = smoothstep(dRad, dRad * 0.22, dLen) * rimMask;
-                sampleUv = clamp(vUv - (dOff / max(dRad, 0.001)) * dropAlpha * 0.0075, vec2(0.001), vec2(0.999));
-                dropGlint = smoothstep(dRad * 0.75, dRad, dLen) * dropAlpha * 0.09;
+            if (uWetness > 0.45 && dist > 0.34) {
+                float rainAmt = clamp((uWetness - 0.45) / 0.55, 0.0, 1.0);
+                float rimMask = smoothstep(0.34, 0.68, dist) * rainAmt;
+                // Gentle radial airflow sweep pushes drops outward at speed while gravity pulls down when slow
+                vec2 flowUv = mix(vec2(0.0, 1.0), -dir, clamp(uSpeedNorm * 1.15, 0.0, 0.85));
+                vec2 dropNormal = vec2(0.0);
+
+                for (int layer = 0; layer < 2; layer++) {
+                    float fl = float(layer);
+                    float scale = (layer == 0) ? 7.5 : 13.0;
+                    vec2 aspectScale = vec2(scale, scale * 0.48); // elongated vertical trail cells
+                    vec2 st = aspectVec * aspectScale;
+                    float fallRate = (layer == 0 ? 0.24 : 0.16) * (0.85 + 0.9 * uSpeedNorm);
+                    st += flowUv * (uTime * fallRate * (layer == 0 ? 1.0 : 0.72));
+                    vec2 id = floor(st);
+                    vec2 gv = fract(st) - 0.5;
+                    vec2 rnd = hash22Post(id + fl * 53.7);
+                    // Sparse irregular coverage so drops feel organic, never tiled!
+                    if (rnd.x < 0.28 + fl * 0.10) continue;
+
+                    float wobble = sin((st.y + rnd.y * 6.28) * 3.1) * 0.11 * (1.0 - rnd.y * 0.4);
+                    float xOff = (rnd.x - 0.5) * 0.46 + wobble;
+                    float headPhase = fract(uTime * (0.28 + rnd.y * 0.38) + rnd.y * 9.3);
+                    float yHead = 0.42 - headPhase * 0.84;
+
+                    // Main rounded teardrop head (solid smooth refractive lens — zero hollow O-ring outline!)
+                    vec2 dHead = vec2(gv.x - xOff, (gv.y - yHead) * 1.85);
+                    float rHead = 0.105 + 0.055 * fract(rnd.x * 19.3) - fl * 0.025;
+                    float headLen = length(dHead);
+                    float headMask = smoothstep(rHead, rHead * 0.15, headLen);
+                    dropNormal += (dHead / max(rHead, 0.001)) * headMask * (1.0 - fl * 0.32);
+
+                    // Subtle directional top-edge sky crescent highlight (NOT a full 360° circle!)
+                    float crescent = pow(max(0.0, dot(dHead / max(headLen, 0.001), normalize(vec2(-0.35, -0.94)))), 3.0);
+                    dropGlint += headMask * crescent * smoothstep(rHead * 0.25, rHead * 0.85, headLen) * 0.052;
+
+                    // Soft continuous glistening wet trail behind falling drop (zero dotted ladders!)
+                    float behind = gv.y - yHead;
+                    if (behind > 0.0 && behind < 0.44) {
+                        float trailW = rHead * (0.48 - behind * 0.82);
+                        float trailMask = smoothstep(trailW, trailW * 0.08, abs(gv.x - xOff)) * pow(1.0 - behind / 0.44, 1.4);
+                        float trailVar = 0.72 + 0.28 * sin(behind * 18.0 + rnd.x * 11.0);
+                        dropNormal += vec2((gv.x - xOff) / max(trailW, 0.001), 0.12) * trailMask * trailVar * 0.26;
+                        dropGlint += trailMask * trailVar * 0.012;
+                    }
+                }
+
+                float lensLen = min(length(dropNormal), 1.6);
+                vec2 clampedN = (lensLen > 1e-4) ? (dropNormal * (lensLen / max(length(dropNormal), 1e-4))) : vec2(0.0);
+                sampleUv = clamp(vUv - clampedN * rimMask * 0.014, vec2(0.001), vec2(0.999));
+                dropGlint *= rimMask;
             }
 
             // Subtle radial chromatic aberration scaling smoothly with speed & edge radius
@@ -706,9 +746,9 @@ export function createShaderSystem(simBus = SimBus) {
         mat.userData.uWindStrength = sharedUniforms.uWindStrength;
         mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
         mat.userData.uCinemaGrade = sharedUniforms.uCinemaGrade;
-        mat.userData.shaderKey = 'apex_car_paint_v3';
+        mat.userData.shaderKey = 'apex_car_paint_v4';
 
-        mat.customProgramCacheKey = () => 'apex_car_paint_v3';
+        mat.customProgramCacheKey = () => 'apex_car_paint_v4';
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
@@ -775,25 +815,36 @@ export function createShaderSystem(simBus = SimBus) {
                         return mix(mix(g00, g10, u.x), mix(g01, g11, u.x), u.y);
                     }
 
-                    // Procedural raindrop bead relief & speed-accelerated side-panel runoff streaks
+                    // Dual-scale hydrophobic wax water beads (macro + fine micro-beads on top panels, aerodynamic runoff streaks on flanks)
                     vec3 evalPaintRainBeads(vec3 localPos, vec3 worldNormal, float timeSec, float windStr, out float dropMask) {
-                        float upMask = smoothstep(0.25, 0.72, abs(worldNormal.y));
-                        vec2 uvTop = localPos.xz * 26.0;
-                        float flowRate = 0.42 + windStr * 0.85;
-                        vec2 uvSide = vec2((localPos.x + localPos.z) * 18.0, localPos.y * 16.0 + timeSec * flowRate);
-                        vec2 cellUv = mix(uvSide, uvTop, upMask);
+                        float upMask = smoothstep(0.24, 0.68, abs(worldNormal.y));
+                        float flowRate = 0.36 + windStr * 0.92;
+                        vec2 gradSum = vec2(0.0);
+                        float maskSum = 0.0;
 
-                        vec2 cellId = floor(cellUv);
-                        vec2 cellF = fract(cellUv) - 0.5;
-                        vec2 rnd = hash22Paint(cellId) - 0.5;
-                        vec2 offset = cellF - rnd * 0.48;
-                        offset.y *= mix(0.68, 1.0, upMask);
-                        float dist = length(offset);
-                        float rad = 0.14 + 0.13 * fract(rnd.x * 17.3);
+                        for (int k = 0; k < 2; k++) {
+                            float fk = float(k);
+                            float topScale = (k == 0) ? 32.0 : 68.0;
+                            float sideX = (k == 0) ? 20.0 : 42.0;
+                            vec2 uvTop = localPos.xz * topScale;
+                            vec2 uvSide = vec2((localPos.x + localPos.z) * sideX, localPos.y * (12.0 + fk * 14.0) + timeSec * flowRate * (1.0 - fk * 0.4));
+                            vec2 cellUv = mix(uvSide, uvTop, upMask);
 
-                        dropMask = smoothstep(rad, rad * 0.25, dist);
-                        vec2 grad = offset / max(rad, 0.001);
-                        return vec3(grad * dropMask, 1.0);
+                            vec2 cellId = floor(cellUv);
+                            vec2 cellF = fract(cellUv) - 0.5;
+                            vec2 rnd = hash22Paint(cellId + fk * 37.3);
+                            if (rnd.x < 0.22 + fk * 0.08) continue;
+                            vec2 offset = cellF - (rnd - 0.5) * 0.46;
+                            offset.y *= mix(0.56, 1.0, upMask); // elongated droplets on vertical flanks
+                            float dist = length(offset);
+                            float rad = (0.14 + 0.14 * fract(rnd.x * 17.3)) * (k == 0 ? 1.0 : 0.85);
+                            float dm = smoothstep(rad, rad * 0.22, dist);
+                            float weight = (k == 0) ? 1.0 : 0.58;
+                            gradSum += (offset / max(rad, 0.001)) * dm * weight;
+                            maskSum = max(maskSum, dm * weight);
+                        }
+                        dropMask = clamp(maskSum, 0.0, 1.0);
+                        return vec3(gradSum, 1.0);
                     }`
                 )
                 .replace(
@@ -839,8 +890,11 @@ export function createShaderSystem(simBus = SimBus) {
                     if (uWetness > 0.45) {
                         float dropMask = 0.0;
                         vec3 bead = evalPaintRainBeads(vPaintLocalPos, vPaintWorldNormal, uTime, uWindStrength, dropMask);
-                        float beadAmp = clamp((uWetness - 0.45) / 0.55, 0.0, 1.0) * 0.24;
+                        float wetR = clamp((uWetness - 0.45) / 0.55, 0.0, 1.0);
+                        float beadAmp = wetR * 0.52;
                         clearcoatNormal = normalize(clearcoatNormal + vec3(bead.x * beadAmp, bead.y * beadAmp, 0.0));
+                        // Crisp wet sky/floodlight pinhole glint on bead crests
+                        diffuseColor.rgb += vec3(0.10, 0.12, 0.14) * dropMask * wetR * 0.12;
                     }
                     #endif`
                 )
@@ -848,8 +902,8 @@ export function createShaderSystem(simBus = SimBus) {
                     '#include <lights_physical_fragment>',
                     /* glsl */`#include <lights_physical_fragment>
                     #ifdef USE_CLEARCOAT
-                        material.clearcoat = clamp(mix(material.clearcoat, 1.0, uWetness * 0.5), 0.0, 1.0);
-                        material.clearcoatRoughness = mix(material.clearcoatRoughness, 0.016, clamp(uWetness, 0.0, 1.0) * 0.78);
+                        material.clearcoat = clamp(mix(material.clearcoat, 1.0, uWetness * 0.65), 0.0, 1.0);
+                        material.clearcoatRoughness = mix(material.clearcoatRoughness, 0.009, clamp(uWetness, 0.0, 1.0) * 0.85);
                     #endif`
                 );
         };
@@ -890,9 +944,9 @@ export function createShaderSystem(simBus = SimBus) {
         mat.userData.uWindStrength = sharedUniforms.uWindStrength;
         mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
         mat.userData.uNightMix = sharedUniforms.uNightMix;
-        mat.userData.shaderKey = 'apex_car_glass_v1';
+        mat.userData.shaderKey = 'apex_car_glass_v2';
 
-        mat.customProgramCacheKey = () => 'apex_car_glass_v1';
+        mat.customProgramCacheKey = () => 'apex_car_glass_v2';
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
@@ -950,17 +1004,36 @@ export function createShaderSystem(simBus = SimBus) {
                     diffuseColor.a = clamp(diffuseColor.a * mix(0.76, 1.48, glassFresnel), 0.18, 0.84);
 
                     #ifdef USE_CLEARCOAT
-                    if (uWetness > 0.03) {
-                        vec2 dropUv = vec2(vGlassLocalPos.x * 28.0, vGlassLocalPos.z * 22.0 + vGlassLocalPos.y * 16.0 - uTime * (0.65 + uWindStrength * 0.90));
-                        vec2 dId = floor(dropUv);
-                        vec2 dF = fract(dropUv) - 0.5;
-                        vec2 dRnd = hash22Glass(dId) - 0.5;
-                        vec2 dOff = dF - dRnd * 0.48;
-                        float dRad = 0.11 + 0.10 * fract(dRnd.x * 19.7);
-                        float dMask = smoothstep(dRad, dRad * 0.22, length(dOff));
-                        vec2 dGrad = dOff / max(dRad, 0.001);
-                        float wetAmp = clamp(uWetness, 0.0, 1.0) * 0.32;
-                        clearcoatNormal = normalize(clearcoatNormal + vec3(dGrad * dMask * wetAmp, 0.0));
+                    if (uWetness > 0.44) {
+                        // Dual-layer curved windscreen rainwater: meandering teardrop heads + thin trailing runoff + clinging micro-beads
+                        float wetGlass = clamp((uWetness - 0.44) / 0.56, 0.0, 1.0);
+                        vec2 gGrad = vec2(0.0);
+                        float gGlint = 0.0;
+                        for (int gl = 0; gl < 2; gl++) {
+                            float fgl = float(gl);
+                            float gx = (gl == 0) ? 18.0 : 42.0;
+                            float gy = (gl == 0) ? 11.0 : 30.0;
+                            float speedY = (gl == 0 ? 0.58 : 0.06) + uWindStrength * (gl == 0 ? 0.92 : 0.08);
+                            vec2 gUv = vec2(vGlassLocalPos.x * gx, (vGlassLocalPos.z * 1.1 + vGlassLocalPos.y * 0.9) * gy - uTime * speedY);
+                            vec2 gId = floor(gUv);
+                            vec2 gF = fract(gUv) - 0.5;
+                            vec2 gRnd = hash22Glass(gId + fgl * 29.1);
+                            if (gRnd.x < 0.25) continue;
+                            float wob = sin(gUv.y * 3.0 + gRnd.y * 6.28) * 0.09;
+                            vec2 gOff = vec2(gF.x - (gRnd.x - 0.5) * 0.44 - wob, (gF.y - (gRnd.y - 0.5) * 0.35) * (gl == 0 ? 1.55 : 1.0));
+                            float gRad = (gl == 0 ? 0.145 : 0.11) + 0.08 * fract(gRnd.x * 19.7);
+                            float gLen = length(gOff);
+                            float gMask = smoothstep(gRad, gRad * 0.20, gLen);
+                            gGrad += (gOff / max(gRad, 0.001)) * gMask * (gl == 0 ? 1.0 : 0.62);
+                            if (gl == 0 && gF.y < (gRnd.y - 0.5) * 0.35) {
+                                float tMask = smoothstep(gRad * 0.48, gRad * 0.08, abs(gOff.x)) * smoothstep(-0.5, 0.1, gF.y);
+                                gGrad += vec2(gOff.x * 1.8, 0.12) * tMask * 0.34;
+                            }
+                            float gCrescent = pow(max(0.0, dot(gOff / max(gLen, 0.001), normalize(vec2(-0.35, -0.94)))), 2.5);
+                            gGlint += gMask * gCrescent * smoothstep(gRad * 0.25, gRad * 0.85, gLen) * (gl == 0 ? 0.14 : 0.08);
+                        }
+                        clearcoatNormal = normalize(clearcoatNormal + vec3(gGrad * wetGlass * 0.46, 0.0));
+                        diffuseColor.rgb += vec3(0.75, 0.85, 0.96) * gGlint * wetGlass;
                     }
                     #endif`
                 )
