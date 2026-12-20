@@ -1114,7 +1114,7 @@ export function createShaderSystem(simBus = SimBus) {
         mat.userData.uPlanarReflTex = sharedUniforms.uPlanarReflTex;
         mat.userData.shaderKey = 'apex_wet_asphalt_v4';
 
-        mat.customProgramCacheKey = () => (puddleMap ? 'apex_wet_asphalt_tex_v4' : 'apex_wet_asphalt_proc_v4');
+        mat.customProgramCacheKey = () => (puddleMap ? 'apex_wet_asphalt_tex_v5' : 'apex_wet_asphalt_proc_v5');
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
@@ -1212,21 +1212,36 @@ export function createShaderSystem(simBus = SimBus) {
 
                     vec2 evalRainRippleGrad(vec2 worldXZ, float timeSec) {
                         vec2 grad = vec2(0.0);
-                        // Dual-scale splash ripples (macro raindrop ring + capillary secondary ring)
-                        for (int k = 0; k < 2; k++) {
+                        // 4-octave Lagarde multi-scale raindrop ripples (macro impact + secondary capillary waves + fine drizzle)
+                        // Computed purely in world-space shader normals & planar reflection refraction — ZERO flat round stickers!
+                        for (int k = 0; k < 4; k++) {
                             float fk = float(k);
-                            vec2 grid = worldXZ * (2.3 + fk * 3.1);
+                            float freq = (k == 0) ? 1.85 : ((k == 1) ? 3.25 : ((k == 2) ? 5.60 : 8.80));
+                            vec2 rotP = (k == 1 || k == 3)
+                                ? mat2(0.76, -0.65, 0.65, 0.76) * worldXZ
+                                : worldXZ;
+                            vec2 grid = rotP * freq;
                             vec2 cell = floor(grid);
                             vec2 fracUv = fract(grid) - 0.5;
-                            float seed = hashAsphalt(cell + fk * 37.0);
-                            float phase = fract(timeSec * (1.12 + seed * 0.52 + fk * 0.25) + seed * 6.28);
-                            vec2 center = vec2(hashAsphalt(cell + 13.7), hashAsphalt(cell + 71.3)) - 0.5;
-                            vec2 d = fracUv - center * 0.44;
+                            float seed = hashAsphalt(cell + fk * 43.17);
+                            // Duty-cycle sparsity: only ~65% of cells actively ripple at once so drops never form grids
+                            if (seed < 0.28) continue;
+                            float lifeRate = 0.95 + fract(seed * 7.3) * 0.85 + fk * 0.22;
+                            float phase = fract(timeSec * lifeRate + seed * 11.4);
+                            vec2 center = (vec2(hashAsphalt(cell + 13.7 + fk), hashAsphalt(cell + 71.3 - fk)) - 0.5) * 0.62;
+                            vec2 d = fracUv - center;
                             float r = length(d);
-                            float waveR = phase * 0.46;
-                            float ring = exp(-abs(r - waveR) * (24.0 + fk * 8.0)) * (1.0 - phase);
-                            float ripple = sin((r - waveR) * (58.0 + fk * 28.0)) * ring;
-                            grad += (d / max(r, 0.001)) * ripple * (1.0 - fk * 0.35);
+                            float waveR = phase * (0.44 - fk * 0.03);
+                            float band = abs(r - waveR);
+                            // Primary crest + subtle trailing capillary echo inside the impact radius
+                            float env = exp(-band * (26.0 + fk * 10.0)) * (1.0 - phase) * (1.0 - phase) * smoothstep(0.0, 0.06, phase);
+                            float wave = sin((r - waveR) * (64.0 + fk * 26.0)) * env;
+                            float trail = exp(-abs(r - waveR * 0.68) * (34.0 + fk * 12.0)) * sin((r - waveR * 0.68) * 92.0) * (1.0 - phase) * 0.32;
+                            float weight = (k == 0) ? 1.0 : ((k == 1) ? 0.72 : ((k == 2) ? 0.45 : 0.28));
+                            vec2 dir = (k == 1 || k == 3)
+                                ? mat2(0.76, 0.65, -0.65, 0.76) * (d / max(r, 0.001))
+                                : (d / max(r, 0.001));
+                            grad += dir * (wave + trail) * weight;
                         }
                         return grad;
                     }`
@@ -1262,16 +1277,17 @@ export function createShaderSystem(simBus = SimBus) {
                     diffuseColor.rgb *= mix(1.0, 0.72, eveningDamp * 0.65);
 
                     // Standing mirror puddles appear ONLY in genuine rain (> 0.44)
-                    float rainMask = smoothstep(0.44, 0.78, wetnessClamped);
-                    if (rainMask > 0.01) {
-                        float rawPuddle = evalPuddleMask(vAsphaltWorldPos);
-                        float puddleThreshold = mix(0.76, 0.36, rainMask);
-                        float puddleFactor = smoothstep(puddleThreshold, puddleThreshold + 0.16, rawPuddle) * rainMask;
-                        float shoreRing = smoothstep(0.02, 0.28, puddleFactor) * (1.0 - smoothstep(0.34, 0.88, puddleFactor));
-                        diffuseColor.rgb *= mix(1.0, 0.56, rainMask);
-                        diffuseColor.rgb *= mix(1.0, 0.62, puddleFactor);
-                        diffuseColor.rgb *= (1.0 - shoreRing * 0.22);
-                    }`
+                        float rainMask = smoothstep(0.44, 0.78, wetnessClamped);
+                        if (rainMask > 0.01) {
+                            float rawPuddle = evalPuddleMask(vAsphaltWorldPos);
+                            float puddleThreshold = mix(0.76, 0.35, rainMask);
+                            float puddleFactor = smoothstep(puddleThreshold, puddleThreshold + 0.14, rawPuddle) * rainMask;
+                            float shoreRing = smoothstep(0.02, 0.26, puddleFactor) * (1.0 - smoothstep(0.32, 0.86, puddleFactor));
+                            // Lagarde porosity darkening: water fills asphalt micro-pores, lowering diffuse albedo sharply
+                            diffuseColor.rgb *= mix(1.0, 0.48, rainMask);
+                            diffuseColor.rgb *= mix(1.0, 0.58, puddleFactor);
+                            diffuseColor.rgb *= (1.0 - shoreRing * 0.26);
+                        }`
                 )
                 .replace(
                     '#include <roughnessmap_fragment>',
@@ -1316,8 +1332,10 @@ export function createShaderSystem(simBus = SimBus) {
                             float pThreshN = mix(0.76, 0.36, rainMaskN);
                             float pFactorN = smoothstep(pThreshN, pThreshN + 0.16, pRawN) * rainMaskN;
                             if (pFactorN > 0.02) {
-                                vec3 flatN = mix(normal, nonPerturbedNormal, pFactorN * 0.92);
-                                vec2 rippleG = evalRainRippleGrad(vAsphaltWorldPos.xz, uTime) * pFactorN * rainMaskN * 0.16;
+                                // Smooth puddle water surface + fwidth anti-aliasing so distant micro-ripples never buzz
+                                float distFadeR = 1.0 - smoothstep(18.0, 75.0, length(vAsphaltWorldPos.xz - cameraPosition.xz));
+                                vec3 flatN = mix(normal, nonPerturbedNormal, pFactorN * 0.94);
+                                vec2 rippleG = evalRainRippleGrad(vAsphaltWorldPos.xz, uTime) * pFactorN * rainMaskN * (0.14 + 0.18 * distFadeR);
                                 vec3 viewRipple = (viewMatrix * vec4(rippleG.x, 0.0, rippleG.y, 0.0)).xyz;
                                 normal = normalize(flatN + viewRipple);
                             }
@@ -1341,11 +1359,16 @@ export function createShaderSystem(simBus = SimBus) {
                                 float pThreshP = mix(0.76, 0.36, rainMaskP);
                                 puddleBoost = smoothstep(pThreshP, pThreshP + 0.16, pRawP) * rainMaskP;
                             }
+                            vec2 rippleRefract = vec2(0.0);
+                            if (puddleBoost > 0.02) {
+                                float rDistFade = 1.0 - smoothstep(20.0, 82.0, length(vAsphaltWorldPos.xz - cameraPosition.xz));
+                                rippleRefract = evalRainRippleGrad(vAsphaltWorldPos.xz, uTime) * (0.011 * puddleBoost * (0.25 + 0.75 * rDistFade));
+                            }
                             vec2 microDist = vec2(
                                 noiseAsphalt(vAsphaltWorldPos.xz * 2.1) - 0.5,
                                 noiseAsphalt(vAsphaltWorldPos.xz * 2.1 + vec2(7.3, 19.1)) - 0.5
-                            ) * mix(0.016, 0.0025, puddleBoost) * (0.45 + 0.55 * roughnessFactor);
-                            vec2 reflUv = clamp(projUv + microDist, vec2(0.002), vec2(0.998));
+                            ) * mix(0.016, 0.0022, puddleBoost) * (0.45 + 0.55 * roughnessFactor);
+                            vec2 reflUv = clamp(projUv + microDist + rippleRefract, vec2(0.002), vec2(0.998));
                             float edgeFade = smoothstep(0.0, 0.06, projUv.x) * (1.0 - smoothstep(0.94, 1.0, projUv.x))
                                            * smoothstep(0.0, 0.06, projUv.y) * (1.0 - smoothstep(0.94, 1.0, projUv.y));
                             vec3 reflCol = texture2D(uPlanarReflTex, reflUv).rgb;
