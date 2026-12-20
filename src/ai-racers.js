@@ -290,6 +290,15 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
     const driverVisorGeo = new THREE.SphereGeometry(0.122, 16, 10, -Math.PI * 0.36, Math.PI * 0.72, Math.PI * 0.30, Math.PI * 0.26);
     driverVisorGeo.scale(0.97, 1.05, 1.20);
     const driverStripeGeo = new THREE.BoxGeometry(0.036, 0.145, 0.275);
+    const driverUpperArmGeo = new THREE.CylinderGeometry(0.038, 0.032, 0.29, 8);
+    const driverForearmGeo = new THREE.CylinderGeometry(0.031, 0.025, 0.29, 8);
+    const driverGloveGeo = new THREE.BoxGeometry(0.038, 0.062, 0.056);
+    const aiWheelRimGeo = new THREE.TorusGeometry(0.148, 0.017, 8, 18);
+    const aiWheelHubGeo = new THREE.CylinderGeometry(0.046, 0.050, 0.032, 12);
+    aiWheelHubGeo.rotateX(Math.PI * 0.5);
+    const aiWheelSpokeHGeo = new THREE.BoxGeometry(0.282, 0.030, 0.015);
+    const aiWheelSpokeVGeo = new THREE.BoxGeometry(0.030, 0.140, 0.015);
+    const aiWheelStripeGeo = new THREE.BoxGeometry(0.018, 0.038, 0.038);
     const numberPlateGeo = new THREE.PlaneGeometry(0.56, 0.29);
     const hoodPlateGeo = new THREE.PlaneGeometry(0.46, 0.46);
     const hoodStripeGeo = new THREE.PlaneGeometry(0.24, 0.84);
@@ -589,7 +598,37 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         const stripeMesh = new THREE.Mesh(driverStripeGeo, matHelmetStripe);
         stripeMesh.position.set(0, 0.068, 0.005);
         headPivot.add(helmetMesh, visorMesh, stripeMesh);
-        driverGroup.add(torsoMesh, shouldersMesh, hansMesh, headPivot);
+
+        // GT3 Steering Wheel & Articulated Matte-Nomex Driver Arms/Gloves (matched to VEHICLE_SPECS.steeringWheelPos!)
+        const wheelCenterX = 0.0;
+        const wheelCenterY = VEHICLE_SPECS.steeringWheelPos[1] - 0.065; // 0.7339
+        const wheelCenterZ = VEHICLE_SPECS.steeringWheelPos[2] - 0.145; // -0.4907
+        const wheelTiltX = 0.28;
+        const aiWheelPivot = new THREE.Group();
+        aiWheelPivot.name = `aiWheelPivot_${cfg.id}`;
+        aiWheelPivot.position.set(wheelCenterX, wheelCenterY, wheelCenterZ);
+        aiWheelPivot.rotation.x = wheelTiltX;
+
+        const aiWheelSpin = new THREE.Group();
+        const wheelRim = new THREE.Mesh(aiWheelRimGeo, matDriverSuit);
+        const wheelHub = new THREE.Mesh(aiWheelHubGeo, matSharedCarbonTrim);
+        const wheelSpokeH = new THREE.Mesh(aiWheelSpokeHGeo, matSharedCarbonTrim);
+        const wheelSpokeV = new THREE.Mesh(aiWheelSpokeVGeo, matSharedCarbonTrim);
+        wheelSpokeV.position.set(0, -0.072, 0);
+        const wheelTopStripe = new THREE.Mesh(aiWheelStripeGeo, matAccent);
+        wheelTopStripe.position.set(0, 0.148, 0);
+        const gloveL = new THREE.Mesh(driverGloveGeo, matAccent);
+        gloveL.position.set(-0.146, 0.0, 0.004);
+        const gloveR = new THREE.Mesh(driverGloveGeo, matAccent);
+        gloveR.position.set(0.146, 0.0, 0.004);
+        aiWheelSpin.add(wheelRim, wheelHub, wheelSpokeH, wheelSpokeV, wheelTopStripe, gloveL, gloveR);
+        aiWheelPivot.add(aiWheelSpin);
+
+        const armUpperL = new THREE.Mesh(driverUpperArmGeo, matDriverSuit);
+        const armUpperR = new THREE.Mesh(driverUpperArmGeo, matDriverSuit);
+        const armForeL = new THREE.Mesh(driverForearmGeo, matDriverSuit);
+        const armForeR = new THREE.Mesh(driverForearmGeo, matDriverSuit);
+        driverGroup.add(torsoMesh, shouldersMesh, hansMesh, headPivot, aiWheelPivot, armUpperL, armUpperR, armForeL, armForeR);
         chassis.add(driverGroup);
 
         // C) Crisp Racing Livery Stripes & Number Plates (#16, #7, #88, #23) raycast-fitted to body shell!
@@ -719,6 +758,15 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             root,
             chassis,
             headPivot,
+            aiWheelSpin,
+            armRig: {
+                wheelCenter: { x: wheelCenterX, y: wheelCenterY, z: wheelCenterZ },
+                wheelTiltX,
+                upperL: armUpperL,
+                upperR: armUpperR,
+                foreL: armForeL,
+                foreR: armForeR
+            },
             flameGroup,
             modelGroup: null,
             pivots: { fl: pivotFL, fr: pivotFR, rl: pivotRL, rr: pivotRR },
@@ -751,6 +799,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             shiftCooldown: 0.0,
             backfireTimer: 0.0,
             brakeTemp: 0.0,
+            tireTemp: 0.55,
+            tireWear: 0.0,
             slipAngle: 0.0,
             isSliding: false,
             surfaceType: surfInit.surfaceType || 'asphalt',
@@ -1114,9 +1164,52 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             }
         }
 
-        // Seated driver helmet subtly turns into corners with steerAngle!
+        // Seated driver helmet turns into corners + steering wheel & articulated arms track 9-and-3 rim!
         if (racer.headPivot) {
             racer.headPivot.rotation.y = clamp(racer.steerAngle * 0.75, -0.34, 0.34);
+        }
+        if (racer.aiWheelSpin && racer.armRig) {
+            const wAngle = clamp(racer.steerAngle * VEHICLE_SPECS.visualSteerScale, -0.82, 0.82);
+            racer.aiWheelSpin.rotation.z = wAngle;
+            const rig = racer.armRig;
+            const cosW = Math.cos(wAngle);
+            const sinW = Math.sin(wAngle);
+            const cosT = Math.cos(rig.wheelTiltX);
+            const sinT = Math.sin(rig.wheelTiltX);
+            const wc = rig.wheelCenter;
+
+            // Compute left/right grip positions in driverGroup local space (pure trig, zero GC!)
+            for (let side = 0; side < 2; side++) {
+                const sgn = side === 0 ? -1.0 : 1.0;
+                const shX = sgn * 0.165; const shY = 0.79; const shZ = 0.04;
+                const elX = sgn * 0.215; const elY = 0.675; const elZ = -0.215;
+                const rx = sgn * 0.146;
+                const gxLocal = rx * cosW;
+                const gyLocal = rx * sinW;
+                const gx = wc.x + gxLocal;
+                const gy = wc.y + gyLocal * cosT;
+                const gz = wc.z + gyLocal * sinT;
+
+                const upper = side === 0 ? rig.upperL : rig.upperR;
+                const fore = side === 0 ? rig.foreL : rig.foreR;
+
+                _armDir.set(elX - shX, elY - shY, elZ - shZ);
+                const uLen = _armDir.length();
+                if (uLen > 1e-4) {
+                    _armDir.divideScalar(uLen);
+                    upper.position.set((shX + elX) * 0.5, (shY + elY) * 0.5, (shZ + elZ) * 0.5);
+                    upper.scale.set(1, uLen / 0.29, 1);
+                    upper.quaternion.setFromUnitVectors(_armUpAxis, _armDir);
+                }
+                _armDir.set(gx - elX, gy - elY, gz - elZ);
+                const fLen = _armDir.length();
+                if (fLen > 1e-4) {
+                    _armDir.divideScalar(fLen);
+                    fore.position.set((elX + gx) * 0.5, (elY + gy) * 0.5, (elZ + gz) * 0.5);
+                    fore.scale.set(1, fLen / 0.29, 1);
+                    fore.quaternion.setFromUnitVectors(_armUpAxis, _armDir);
+                }
+            }
         }
 
         const targetBeamOpacity = headlightsOn ? 0.22 : 0.0;
@@ -1179,6 +1272,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             r.shiftCooldown = 0.0;
             r.backfireTimer = 0.0;
             r.brakeTemp = 0.0;
+            r.tireTemp = 0.55;
+            r.tireWear = 0.0;
             r.slipAngle = 0.0;
             r.isSliding = false;
             r.surfaceType = surf.surfaceType || 'asphalt';
@@ -1499,6 +1594,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
     // ------------------------------------------------------------------------
     const _colScratch = { collided: false, normalX: 0, normalZ: 0, penetration: 0, hitType: 'none' };
     const _playerSurfScratch = {};
+    const _armDir = new THREE.Vector3();
+    const _armUpAxis = new THREE.Vector3(0, 1, 0);
 
     function updateVirtualGearbox(racer, dt, prevSpeed) {
         const ratios = VEHICLE_SPECS.gearRatios;
@@ -1525,8 +1622,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         racer.rpm += (clampedRpm - racer.rpm) * expAlpha(20.0, dt);
 
         if (racer.shiftCooldown <= 0) {
-            // Realistic GT3 upshift ~8350 rpm (slight aggression variance)
-            const upshiftRpm = 8150 + racer.aggression * 280;
+            // Realistic GT3 upshift ~8400 rpm (slight aggression variance)
+            const upshiftRpm = 8280 + racer.aggression * 240;
             if (racer.gear < ratios.length - 1 && rawRpm > upshiftRpm && racer.speed >= prevSpeed - 0.1) {
                 racer.gear += 1;
                 racer.shiftCooldown = 0.24;
@@ -1564,8 +1661,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
 
         // Physical curvature lookahead braking with trail-brake persona + wet caution + dirty-air wash
         const aeroWashMult = 1.0 - dirtyAirFactor * 0.045;
-        const aBrakeComfort = (11.2 + racer.skill * 1.55) * persona.brakeConf * effectiveWetGrip;
-        const skillCornerMult = (0.87 + racer.skill * 0.095) * wetScale * Math.sqrt(effectiveWetGrip) * aeroWashMult;
+        const aBrakeComfort = (14.2 + racer.skill * 1.9) * persona.brakeConf * effectiveWetGrip;
+        const skillCornerMult = (0.90 + racer.skill * 0.095) * wetScale * Math.sqrt(effectiveWetGrip) * aeroWashMult;
 
         // Scan 235m ahead along pre-sampled circuit curvature & grip limits
         const maxLookSamples = 212;
@@ -1589,7 +1686,10 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         racer.surfaceType = surf.surfaceType || 'asphalt';
 
         const isWet = gripMult < 0.92;
-        const effectiveWetGrip = isWet ? clamp(gripMult * (0.94 + (racer.persona.wetSkill - 0.90) * 0.55), 0.58, 0.98) : gripMult;
+        const tireWarmthGrip = 0.945 + 0.055 * clamp((racer.tireTemp - 0.35) / 0.55, 0.0, 1.0);
+        const tireWearGrip = 1.0 - clamp(racer.tireWear, 0.0, 1.0) * 0.09;
+        const baseGrip = gripMult * tireWarmthGrip * tireWearGrip;
+        const effectiveWetGrip = isWet ? clamp(baseGrip * (0.96 + (racer.persona.wetSkill - 0.90) * 0.28), 0.58, 0.98) : baseGrip;
 
         // Keep stationary on grid during COUNTDOWN (subtle engine idle rev vibration + launch readiness)
         if (racePhase === RACE_PHASES.COUNTDOWN) {
@@ -1848,15 +1948,15 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             const throttleCmd = clamp(speedErr / 4.0, 0.14, 1.0);
             racer.throttle = throttleCmd;
             racer.braking = 0.0;
-            const speedNorm = racer.speed / 97.0;
+            const speedNorm = racer.speed / 96.0;
             const draftAccelMult = 1.0 + racer.draftFactor * 0.14;
-            const maxAccel = (11.1 * (1.0 - 0.66 * speedNorm * speedNorm)) * (0.76 + 0.24 * effectiveWetGrip) * draftAccelMult;
-            ax = throttleCmd * Math.max(2.0, maxAccel);
+            const maxAccel = (13.8 * (1.0 - 0.50 * speedNorm * speedNorm)) * (0.76 + 0.24 * effectiveWetGrip) * draftAccelMult;
+            ax = throttleCmd * Math.max(2.6, maxAccel);
         } else if (speedErr < -0.55) {
             const brakeCmd = clamp((-speedErr - 0.45) / 4.8, 0.08, 1.0);
             racer.throttle = 0.0;
             racer.braking = brakeCmd;
-            const maxDecel = 16.4 * effectiveWetGrip;
+            const maxDecel = 18.4 * effectiveWetGrip;
             ax = -brakeCmd * maxDecel;
         } else {
             racer.throttle = 0.18;
@@ -1886,6 +1986,11 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         racer.wheelRoll -= (racer.speed * dt) / VEHICLE_SPECS.wheelRadius;
         const lonG = ((racer.speed - prevSpeed) / Math.max(0.001, dt)) / GRAVITY;
         const latG = (racer.speed * desiredYawRate) / GRAVITY;
+        // Subtle tire warmth ramp (Lap 1 builds optimal peak grip; late stint adds realistic micro wear!)
+        const heatGen = (0.016 * clamp(racer.speed / 60.0, 0.0, 1.2) + 0.022 * Math.abs(latG) + 0.014 * racer.braking);
+        racer.tireTemp = clamp(racer.tireTemp + (heatGen - (racer.tireTemp - 0.42) * 0.028 * (isWet ? 1.35 : 1.0)) * dt, 0.40, 1.0);
+        const wearRate = (Math.abs(latG) > 1.0 ? 0.0014 * Math.abs(latG) : 0.0002) + (racer.isSliding ? 0.0032 : 0.0);
+        racer.tireWear = clamp(racer.tireWear + wearRate * dt, 0.0, 0.35);
         racer.slipAngle = clamp(latG * 0.085 + (Math.abs(surf.signedOffset) > CIRCUIT_CONSTANTS.HALF_TRACK_WIDTH ? 0.16 : 0.0), -0.35, 0.35);
         racer.isSliding = (Math.abs(latG) > 1.22 && racer.speed > 24.0) || (racer.braking > 0.78 && racer.speed > 34.0 && Math.abs(yawErr) > 0.10);
 
