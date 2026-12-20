@@ -167,76 +167,87 @@ def build_textured_pbr_mat(name, base_img, rough_img=None, norm_img=None, metall
     return mat
 
 
+def _twill_carbon_pattern(ii, jj, scale=0.38):
+    """Returns crisp 2x2 diagonal twill carbon fiber shade in [0..1] for UV pixel grids."""
+    u = ii * scale
+    v = jj * scale
+    phase = (np.floor(u) + np.floor(v)) % 4.0
+    fu = u - np.floor(u)
+    fv = v - np.floor(v)
+    warp = (phase < 2.0).astype(np.float32)
+    sheen_warp = 0.5 + 0.5 * np.sin(fv * math.pi)
+    sheen_weft = 0.5 + 0.5 * np.sin(fu * math.pi)
+    return warp * (0.28 + 0.72 * sheen_warp) + (1.0 - warp) * (0.08 + 0.35 * sheen_weft)
+
+
+def _quilted_stitch_height(x, y, z):
+    """Returns crisp FIA Nomex suit horizontal box-quilt stitch relief & seam height."""
+    q_h = np.abs(np.sin(z * 52.0)) ** 0.35
+    q_v = np.abs(np.sin(x * 46.0)) ** 0.25
+    return 0.65 * q_h + 0.35 * q_v
+
+
 def paint_jacket_material(obj):
-    """Paints bespoke Carbon-Slate Motorsport Paddock Bomber Jacket with Rosso Corsa piping & chest crest."""
+    """Paints bespoke FIA Grade-1 One-Piece Quilted Nomex Racing Suit (Rosso Corsa / Graphite / Pearl White)."""
     W = 1024
     res = rasterize_3d_to_uv(obj, size=W)
     pos, nrm, valid = res
     x, y, z = pos[:, :, 0], pos[:, :, 1], pos[:, :, 2]
 
-    # Fine isotropic twill weave in UV pixel grid (for normal + subtle tone breakup)
     jj, ii = np.mgrid[0:W, 0:W]
-    weave_h = 0.5 * np.sin((ii + jj) * 0.85) + 0.5 * np.sin((ii - jj) * 0.85)
+    micro_weave = 0.5 * np.sin((ii + jj) * 2.1) + 0.5 * np.sin((ii - jj) * 2.1)
+    quilt = _quilted_stitch_height(x, y, z)
+    ax = np.abs(x)
 
-    # Base ballistic Carbon-Slate nylon (#1b1f28 linear/sRGB balanced)
+    # Matte Nomex fabric base: rich Scuderia Rosso Corsa (#a21218)
     col = np.zeros((W, W, 3), dtype=np.float32)
-    col[:, :, 0] = 0.042 + 0.005 * weave_h
-    col[:, :, 1] = 0.048 + 0.005 * weave_h
-    col[:, :, 2] = 0.064 + 0.007 * weave_h
-    rough = np.full((W, W), 0.60, dtype=np.float32)
-    metal_mask = np.zeros((W, W), dtype=np.float32)
+    col[:, :, 0] = 0.36 + 0.014 * (quilt - 0.5) + 0.006 * micro_weave
+    col[:, :, 1] = 0.012 + 0.002 * (quilt - 0.5) + 0.002 * micro_weave
+    col[:, :, 2] = 0.015 + 0.002 * (quilt - 0.5) + 0.002 * micro_weave
+    rough = np.full((W, W), 0.78, dtype=np.float32) - 0.04 * (quilt - 0.5)
 
-    # Ribbed matte charcoal knit zones: collar (z > 1.532), bomber waist hem (z < 1.048), sleeve cuffs (|x| > 0.39)
-    rib_collar = smoothstep(1.528, 1.540, z)
-    rib_hem = 1.0 - smoothstep(1.042, 1.055, z)
-    rib_cuff = smoothstep(0.382, 0.396, np.abs(x))
-    rib_mask = np.clip(np.maximum(rib_collar, np.maximum(rib_hem, rib_cuff)), 0.0, 1.0)
-    rib_stripe = 0.5 + 0.5 * np.sin(np.where(rib_cuff > 0.5, x * 480.0, np.arctan2(y, x) * 90.0))
-    rib_col = np.stack([
-        0.018 + 0.006 * rib_stripe,
-        0.020 + 0.006 * rib_stripe,
-        0.026 + 0.008 * rib_stripe,
+    # Dark Graphite Carbon-Charcoal technical stretch panels: flanks, underarms, lower waist, elbow bellows, collar & cuffs
+    is_sleeve = ax > 0.195
+    flank_panel = ((~is_sleeve) & (ax > 0.112) & (z > 1.03) & (z < 1.43)).astype(np.float32)
+    underarm_panel = (is_sleeve & (y < -0.005) & (z < 1.46)).astype(np.float32)
+    waist_band_dark = ((~is_sleeve) & (z < 1.068)).astype(np.float32)
+    elbow_bellows = (is_sleeve & (ax > 0.275) & (ax < 0.335)).astype(np.float32)
+    collar_dark = smoothstep(1.522, 1.540, z)
+    cuff_dark = smoothstep(0.378, 0.394, ax)
+    charcoal_mask = np.clip(
+        np.maximum(flank_panel, np.maximum(underarm_panel, np.maximum(waist_band_dark, np.maximum(elbow_bellows, np.maximum(collar_dark, cuff_dark))))),
+        0.0, 1.0
+    )
+    rib_bellow = 0.5 + 0.5 * np.sin(np.where(elbow_bellows > 0.5, x * 420.0, z * 340.0))
+    char_col = np.stack([
+        0.020 + 0.005 * micro_weave + 0.006 * elbow_bellows * rib_bellow,
+        0.022 + 0.005 * micro_weave + 0.006 * elbow_bellows * rib_bellow,
+        0.028 + 0.006 * micro_weave + 0.008 * elbow_bellows * rib_bellow,
     ], axis=-1)
-    col = col * (1.0 - rib_mask[:, :, None]) + rib_col * rib_mask[:, :, None]
-    rough = rough * (1.0 - rib_mask) + 0.84 * rib_mask
+    col = col * (1.0 - charcoal_mask[:, :, None]) + char_col * charcoal_mask[:, :, None]
+    rough = rough * (1.0 - charcoal_mask) + 0.84 * charcoal_mask
 
-    # Shoulder & sleeve Rosso Corsa (#c9151d) + slim pearl-white motorsport racing stripes
-    # Clean continuous upper shoulder & sleeve ridge using smooth 3D sleeve centerline curve
-    is_sleeve_or_shoulder = (np.abs(x) > 0.085) & (rib_cuff < 0.35)
-    sleeve_ridge_z = np.where(np.abs(x) < 0.18, 1.50, 1.50 - 0.98 * (np.abs(x) - 0.18))
-    on_top_ridge = (np.abs(y - 0.005) < 0.016) & (z > sleeve_ridge_z - 0.035) & is_sleeve_or_shoulder
-    shoulder_stripe = on_top_ridge.astype(np.float32)
-    white_edge = ((np.abs(np.abs(y - 0.005) - 0.017) < 0.0035) & (z > sleeve_ridge_z - 0.035) & is_sleeve_or_shoulder).astype(np.float32)
+    # Clean minimal motorsport styling (NO jagged crossing white '#' grid lines on chest/back/sleeves!)
+    # Sleek charcoal shoulder epaulets framed cleanly at outer shoulder edge only
+    epaulet_fill = ((ax > 0.115) & (ax < 0.205) & (z > 1.482) & (np.abs(y) < 0.036)).astype(np.float32)
+    col = col * (1.0 - 0.90 * epaulet_fill[:, :, None]) + np.array([0.018, 0.020, 0.026], dtype=np.float32) * (0.90 * epaulet_fill[:, :, None])
 
-    # Sleek back yoke bar only (keep chest clean without jarring red blocks across V-opening)
-    back_yoke = ((np.abs(z - 1.445) < 0.012) & (y < -0.055) & (np.abs(x) < 0.145)).astype(np.float32)
+    # Crisp subtle pearl-white ONLY along clean continuous back yoke curve & shoulder cuff seam
+    back_yoke_trim = ((~is_sleeve) & (y < -0.060) & (np.abs(z - 1.430) < 0.0055) & (ax < 0.115)).astype(np.float32)
+    cuff_trim = (is_sleeve & (np.abs(ax - 0.376) < 0.0045)).astype(np.float32)
+    white_mask = np.clip(np.maximum(back_yoke_trim, cuff_trim), 0.0, 1.0)
+    col = col * (1.0 - white_mask[:, :, None]) + np.array([0.78, 0.78, 0.76], dtype=np.float32) * white_mask[:, :, None]
+    rough = rough * (1.0 - white_mask) + 0.60 * white_mask
 
-    red_mask = np.clip(np.maximum(shoulder_stripe, back_yoke), 0.0, 1.0)
-    rosso_rgb = np.array([0.48, 0.014, 0.016], dtype=np.float32)
-    pearl_rgb = np.array([0.78, 0.78, 0.80], dtype=np.float32)
+    # Crisp dark center inner seam on front jacket panel (keep lapels clean & symmetrical)
+    lapel_dark = ((~is_sleeve) & (y > 0.055) & (ax < 0.060) & (z > 1.06) & (z < 1.53)).astype(np.float32)
+    col = col * (1.0 - 0.85 * lapel_dark[:, :, None]) + np.array([0.016, 0.018, 0.022], dtype=np.float32) * (0.85 * lapel_dark[:, :, None])
 
-    col = col * (1.0 - red_mask[:, :, None]) + rosso_rgb * red_mask[:, :, None]
-    col = col * (1.0 - white_edge[:, :, None]) + pearl_rgb * white_edge[:, :, None]
-    rough = rough * (1.0 - red_mask) + 0.38 * red_mask
-
-    # Clean sleek open-collar Motorsport Bomber over matte black technical inner tee (no tuxedo zipper overlap or twin badges!)
-    inner_chest = ((np.abs(x) < 0.078) & (y > 0.052) & (z > 1.18) & (z < 1.54)).astype(np.float32)
-    col = col * (1.0 - 0.50 * inner_chest[:, :, None]) + np.array([0.014, 0.016, 0.020], dtype=np.float32) * (0.50 * inner_chest[:, :, None])
-
-    # Crisp subtle horizontal Rosso chest-pocket accent seam inside outer lapels (no asymmetric zipper or mirrored yellow squares)
-    chest_piping = ((np.abs(z - 1.385) < 0.004) & (y > 0.062) & (np.abs(x) > 0.068) & (np.abs(x) < 0.145)).astype(np.float32)
-    col = col * (1.0 - chest_piping[:, :, None]) + np.array([0.48, 0.014, 0.016], dtype=np.float32) * chest_piping[:, :, None]
-
-    # Subtle diagonal racing seam piping across torso
-    seam = np.exp(-((np.abs(x) - (0.08 + 0.06 * np.clip(z - 1.15, 0, 0.4))) / 0.0025) ** 2) * (rib_mask < 0.5) * (np.abs(y) > 0.03)
-    col = col * (1.0 - 0.5 * seam[:, :, None]) + np.array([0.015, 0.016, 0.020], dtype=np.float32) * (0.5 * seam[:, :, None])
-
-    # Tangent normal map from micro weave + rib height
-    h_map = 0.04 * weave_h + 0.08 * rib_mask * rib_stripe
+    # Normal map combining micro weave + quilted box relief + ribbed bellows
+    h_map = 0.028 * micro_weave + 0.072 * quilt * (1.0 - charcoal_mask) + 0.09 * elbow_bellows * rib_bellow
     dx = np.roll(h_map, -1, axis=1) - np.roll(h_map, 1, axis=1)
     dy = np.roll(h_map, -1, axis=0) - np.roll(h_map, 1, axis=0)
-    nrm_rgb = np.stack([0.5 - dx * 1.2, 0.5 - dy * 1.2, np.ones_like(dx)], axis=-1)
-    nrm_rgb = np.clip(nrm_rgb, 0.0, 1.0)
+    nrm_rgb = np.clip(np.stack([0.5 - dx * 1.15, 0.5 - dy * 1.15, np.ones_like(dx)], axis=-1), 0.0, 1.0)
 
     col = dilate_uv_mask(col, valid, passes=6)
     rough_rgb = dilate_uv_mask(np.repeat(rough[:, :, None], 3, axis=2), valid, passes=6)
@@ -245,33 +256,129 @@ def paint_jacket_material(obj):
     img_col = make_packed_image("Tex_Jacket_Diff", col, is_srgb=True)
     img_rgh = make_packed_image("Tex_Jacket_Rough", rough_rgb, is_srgb=False)
     img_nrm = make_packed_image("Tex_Jacket_Norm", nrm_rgb, is_srgb=False)
-    return build_textured_pbr_mat("Mat_Motorsport_Jacket", img_col, img_rgh, img_nrm, metallic=0.04, norm_strength=0.35)
+    return build_textured_pbr_mat("Mat_Nomex_Suit_Top", img_col, img_rgh, img_nrm, metallic=0.03, norm_strength=0.40)
 
 
 def paint_trousers_material(obj):
-    """Paints obsidian technical racing trousers with Rosso Corsa side seam stripe."""
-    W = 512
+    """Paints matching FIA One-Piece Quilted Nomex lower suit (Rosso Corsa upper / Graphite lower / White piping)."""
+    W = 1024
     pos, nrm, valid = rasterize_3d_to_uv(obj, size=W)
     x, y, z = pos[:, :, 0], pos[:, :, 1], pos[:, :, 2]
     jj, ii = np.mgrid[0:W, 0:W]
-    twill = 0.5 * np.sin((ii + jj) * 0.9)
+    micro_weave = 0.5 * np.sin((ii + jj) * 2.0) + 0.5 * np.sin((ii - jj) * 2.0)
+    quilt = _quilted_stitch_height(x, y, z)
+    ax = np.abs(x)
+
+    # Match upper suit Rosso Corsa (#a21218) cleanly for unified one-piece racing overalls!
+    col = np.zeros((W, W, 3), dtype=np.float32)
+    col[:, :, 0] = 0.38 + 0.015 * (quilt - 0.5) + 0.006 * micro_weave
+    col[:, :, 1] = 0.012 + 0.003 * (quilt - 0.5) + 0.002 * micro_weave
+    col[:, :, 2] = 0.015 + 0.003 * (quilt - 0.5) + 0.002 * micro_weave
+    rough = np.full((W, W), 0.78, dtype=np.float32)
+
+    # Dark Graphite lower legs, knee gussets, inner-thigh wear panels & crotch panel (crisp tailored seams!)
+    lower_dark = (1.0 - smoothstep(0.695, 0.715, z))
+    knee_pad = ((np.abs(z - 0.56) < 0.065) & (y > -0.01)).astype(np.float32)
+    inner_thigh = ((ax < 0.058) & (z < 0.96)).astype(np.float32)
+    hip_waist_dark = smoothstep(0.965, 0.985, z)
+    char_mask = np.clip(np.maximum(lower_dark * 0.95, np.maximum(knee_pad, np.maximum(inner_thigh, hip_waist_dark))), 0.0, 1.0)
+    knee_rib = 0.5 + 0.5 * np.sin(z * 320.0)
+    char_col = np.stack([
+        0.020 + 0.005 * micro_weave + 0.008 * knee_pad * knee_rib,
+        0.022 + 0.005 * micro_weave + 0.008 * knee_pad * knee_rib,
+        0.028 + 0.006 * micro_weave + 0.010 * knee_pad * knee_rib,
+    ], axis=-1)
+    col = col * (1.0 - char_mask[:, :, None]) + char_col * char_mask[:, :, None]
+    rough = rough * (1.0 - char_mask) + 0.84 * char_mask
+
+    # Outer leg crisp pearl-white racing pinstripe
+    outward_nrm = nrm[:, :, 0] * np.sign(x)
+    side_pipe = ((outward_nrm > 0.72) & (ax > 0.09) & (np.abs(y) < 0.012) & (z < 0.98) & (z > 0.14)).astype(np.float32)
+    col = col * (1.0 - side_pipe[:, :, None]) + np.array([0.82, 0.82, 0.80], dtype=np.float32) * side_pipe[:, :, None]
+    rough = rough * (1.0 - side_pipe) + 0.60 * side_pipe
+
+    h_map = 0.025 * micro_weave + 0.05 * quilt * (1.0 - char_mask) + 0.09 * knee_pad * knee_rib
+    dx = np.roll(h_map, -1, axis=1) - np.roll(h_map, 1, axis=1)
+    dy = np.roll(h_map, -1, axis=0) - np.roll(h_map, 1, axis=0)
+    nrm_rgb = np.clip(np.stack([0.5 - dx * 1.1, 0.5 - dy * 1.1, np.ones_like(dx)], axis=-1), 0.0, 1.0)
+
+    col = dilate_uv_mask(col, valid, passes=5)
+    rough_rgb = dilate_uv_mask(np.repeat(rough[:, :, None], 3, axis=2), valid, passes=5)
+    nrm_rgb = dilate_uv_mask(nrm_rgb, valid, passes=5)
+
+    return build_textured_pbr_mat(
+        "Mat_Nomex_Suit_Bottom",
+        make_packed_image("Tex_Pants_Diff", col, is_srgb=True),
+        make_packed_image("Tex_Pants_Rough", rough_rgb, is_srgb=False),
+        make_packed_image("Tex_Pants_Norm", nrm_rgb, is_srgb=False),
+        metallic=0.03, norm_strength=0.38
+    )
+
+
+def paint_boots_material(obj):
+    """Paints high-top matte Alcantara motorsport boots with Rosso heel cup, Velcro ankle strap & white racing sole trim."""
+    W = 512
+    pos, nrm, valid = rasterize_3d_to_uv(obj, size=W)
+    x, y, z = pos[:, :, 0], pos[:, :, 1], pos[:, :, 2]
+
+    col = np.full((W, W, 3), 0.022, dtype=np.float32)
+    col[:, :, 2] = 0.026
+    sole_bot = (z < 0.016).astype(np.float32)
+    sole_trim = ((z >= 0.016) & (z < 0.026)).astype(np.float32)
+    heel_red = ((z > 0.032) & (z < 0.095) & (y < -0.01)).astype(np.float32)
+    ankle_strap = ((z > 0.095) & (z < 0.118)).astype(np.float32)
+    toe_cap = ((y > 0.145) & (z > 0.026)).astype(np.float32)
+
+    col = col * (1.0 - sole_bot[:, :, None]) + np.array([0.010, 0.010, 0.012], dtype=np.float32) * sole_bot[:, :, None]
+    col = col * (1.0 - sole_trim[:, :, None]) + np.array([0.78, 0.78, 0.76], dtype=np.float32) * sole_trim[:, :, None]
+    col = col * (1.0 - heel_red[:, :, None]) + np.array([0.42, 0.014, 0.016], dtype=np.float32) * heel_red[:, :, None]
+    col = col * (1.0 - ankle_strap[:, :, None]) + np.array([0.42, 0.014, 0.016], dtype=np.float32) * ankle_strap[:, :, None]
+    col = col * (1.0 - 0.30 * toe_cap[:, :, None])
+
+    rough = np.full((W, W), 0.68, dtype=np.float32) + 0.20 * sole_bot - 0.20 * heel_red
+    col = dilate_uv_mask(col, valid, passes=5)
+    rough_rgb = dilate_uv_mask(np.repeat(rough[:, :, None], 3, axis=2), valid, passes=5)
+    return build_textured_pbr_mat(
+        "Mat_Racing_Boots",
+        make_packed_image("Tex_Boots_Diff", col, is_srgb=True),
+        make_packed_image("Tex_Boots_Rough", rough_rgb, is_srgb=False),
+        metallic=0.04
+    )
+
+
+def paint_body_gloves_material(obj):
+    """Paints crisp 1024px armored Alcantara/Nomex driving gloves w/ carbon knuckle strip & Rosso gauntlet cuff."""
+    W = 1024
+    pos, nrm, valid = rasterize_3d_to_uv(obj, size=W)
+    x, y, z = pos[:, :, 0], pos[:, :, 1], pos[:, :, 2]
+    jj, ii = np.mgrid[0:W, 0:W]
+    carbon = _twill_carbon_pattern(ii, jj, scale=0.32)
+    perf = 0.5 + 0.5 * np.sin(ii * 2.4) * np.sin(jj * 2.4)
+    ax = np.abs(x)
+
+    # Hands/forearms (z > 0.50) — zero exposed pink skin anywhere!
+    is_hand = (z > 0.50).astype(np.float32)
+    # Carbon dorsal knuckle shield across back-of-hand (outward X normal or dorsal zone)
+    knuckle_zone = ((ax > 0.435) & (ax < 0.495) & (z > 0.995) & (z < 1.045) & (nrm[:, :, 0] * np.sign(x) > 0.22)).astype(np.float32)
+    cuff_strap = ((ax > 0.398) & (ax < 0.422) & (z > 1.045)).astype(np.float32)
+    white_stitch = ((ax > 0.422) & (ax < 0.428) & (z > 1.040)).astype(np.float32)
 
     col = np.zeros((W, W, 3), dtype=np.float32)
-    col[:, :, 0] = 0.025 + 0.003 * twill
-    col[:, :, 1] = 0.027 + 0.003 * twill
-    col[:, :, 2] = 0.034 + 0.004 * twill
+    col[:, :, 0] = 0.022 + 0.005 * perf
+    col[:, :, 1] = 0.023 + 0.005 * perf
+    col[:, :, 2] = 0.027 + 0.006 * perf
+    carbon_col = np.stack([0.03 + 0.09 * carbon, 0.03 + 0.09 * carbon, 0.035 + 0.10 * carbon], axis=-1)
+    col = col * (1.0 - knuckle_zone[:, :, None]) + carbon_col * knuckle_zone[:, :, None]
+    col = col * (1.0 - cuff_strap[:, :, None]) + np.array([0.42, 0.014, 0.016], dtype=np.float32) * cuff_strap[:, :, None]
+    col = col * (1.0 - white_stitch[:, :, None]) + np.array([0.78, 0.78, 0.76], dtype=np.float32) * white_stitch[:, :, None]
+    # Dark sock/balaclava tone on ankles / upper neck if any Wolf3D_Body tris sit there
+    sock = 1.0 - is_hand
+    col = col * (1.0 - sock[:, :, None]) + np.array([0.018, 0.020, 0.025], dtype=np.float32) * sock[:, :, None]
+    neck_cover = (z > 1.40).astype(np.float32)
+    col = col * (1.0 - neck_cover[:, :, None]) + np.array([0.015, 0.016, 0.020], dtype=np.float32) * neck_cover[:, :, None]
 
-    # Outer leg ONLY slim 6mm Rosso Corsa side-seam pinstripe (avoid inner leg!)
-    outward_nrm = nrm[:, :, 0] * np.sign(x)
-    side_stripe = ((outward_nrm > 0.76) & (np.abs(x) > 0.115) & (np.abs(y + 0.005) < 0.0055) & (z < 1.03)).astype(np.float32)
-    col = col * (1.0 - side_stripe[:, :, None]) + np.array([0.46, 0.015, 0.018], dtype=np.float32) * side_stripe[:, :, None]
-
-    # Knee flex articulation shading
-    knee_pad = ((np.abs(z - 0.56) < 0.055) & (y > 0.01)).astype(np.float32)
-    col = col * (1.0 - 0.25 * knee_pad[:, :, None]) + np.array([0.018, 0.020, 0.026], dtype=np.float32) * (0.25 * knee_pad[:, :, None])
-
-    rough = np.full((W, W), 0.72, dtype=np.float32) - 0.24 * side_stripe
-    h_map = 0.035 * twill + 0.04 * knee_pad * np.sin(z * 260.0)
+    rough = np.full((W, W), 0.76, dtype=np.float32) - 0.50 * knuckle_zone - 0.22 * cuff_strap
+    h_map = 0.02 * perf + 0.05 * carbon * knuckle_zone
     dx = np.roll(h_map, -1, axis=1) - np.roll(h_map, 1, axis=1)
     dy = np.roll(h_map, -1, axis=0) - np.roll(h_map, 1, axis=0)
     nrm_rgb = np.clip(np.stack([0.5 - dx, 0.5 - dy, np.ones_like(dx)], axis=-1), 0.0, 1.0)
@@ -279,107 +386,145 @@ def paint_trousers_material(obj):
     col = dilate_uv_mask(col, valid, passes=5)
     rough_rgb = dilate_uv_mask(np.repeat(rough[:, :, None], 3, axis=2), valid, passes=5)
     nrm_rgb = dilate_uv_mask(nrm_rgb, valid, passes=5)
-
-    return build_textured_pbr_mat(
-        "Mat_Racing_Trousers",
-        make_packed_image("Tex_Pants_Diff", col, is_srgb=True),
-        make_packed_image("Tex_Pants_Rough", rough_rgb, is_srgb=False),
-        make_packed_image("Tex_Pants_Norm", nrm_rgb, is_srgb=False),
-        metallic=0.02, norm_strength=0.28
-    )
-
-
-def paint_boots_material(obj):
-    """Paints sleek black Nomex/leather racing boots with Rosso heel stripe & matte sole."""
-    W = 512
-    pos, nrm, valid = rasterize_3d_to_uv(obj, size=W)
-    x, y, z = pos[:, :, 0], pos[:, :, 1], pos[:, :, 2]
-
-    col = np.full((W, W, 3), 0.024, dtype=np.float32)
-    col[:, :, 2] = 0.030
-    sole = (z < 0.022).astype(np.float32)
-    heel_red = ((z > 0.055) & (z < 0.095) & (y < -0.015)).astype(np.float32)
-    toe_cap = ((y > 0.14) & (z > 0.022)).astype(np.float32)
-
-    col = col * (1.0 - sole[:, :, None]) + np.array([0.012, 0.012, 0.014], dtype=np.float32) * sole[:, :, None]
-    col = col * (1.0 - heel_red[:, :, None]) + np.array([0.50, 0.015, 0.016], dtype=np.float32) * heel_red[:, :, None]
-    col = col * (1.0 - 0.35 * toe_cap[:, :, None])
-
-    rough = np.full((W, W), 0.48, dtype=np.float32) + 0.38 * sole
-    col = dilate_uv_mask(col, valid, passes=5)
-    rough_rgb = dilate_uv_mask(np.repeat(rough[:, :, None], 3, axis=2), valid, passes=5)
-    return build_textured_pbr_mat(
-        "Mat_Racing_Boots",
-        make_packed_image("Tex_Boots_Diff", col, is_srgb=True),
-        make_packed_image("Tex_Boots_Rough", rough_rgb, is_srgb=False),
-        metallic=0.05
-    )
-
-
-def paint_body_gloves_material(obj):
-    """Paints black Nomex fireproof driving gloves + Rosso wrist strap on hands/wrists, dark socks on ankles."""
-    W = 512
-    pos, nrm, valid = rasterize_3d_to_uv(obj, size=W)
-    x, y, z = pos[:, :, 0], pos[:, :, 1], pos[:, :, 2]
-    jj, ii = np.mgrid[0:W, 0:W]
-    perf = 0.5 + 0.5 * np.sin(ii * 1.4) * np.sin(jj * 1.4)
-
-    # Hands & wrists (z > 0.50) vs ankles (z <= 0.50)
-    is_hand = (z > 0.50).astype(np.float32)
-    cuff_band = ((z > 1.050) & (z < 1.060)).astype(np.float32)
-
-    col = np.zeros((W, W, 3), dtype=np.float32)
-    col[:, :, 0] = 0.020 + 0.004 * perf
-    col[:, :, 1] = 0.022 + 0.004 * perf
-    col[:, :, 2] = 0.026 + 0.005 * perf
-    # Subtle slim Rosso cuff piping on Nomex gloves
-    col = col * (1.0 - cuff_band[:, :, None]) + np.array([0.38, 0.015, 0.016], dtype=np.float32) * cuff_band[:, :, None]
-    # Dark sock ankles
-    sock = 1.0 - is_hand
-    col = col * (1.0 - sock[:, :, None]) + np.array([0.020, 0.022, 0.028], dtype=np.float32) * sock[:, :, None]
-
-    rough = np.full((W, W), 0.74, dtype=np.float32) - 0.25 * cuff_band
-    col = dilate_uv_mask(col, valid, passes=5)
-    rough_rgb = dilate_uv_mask(np.repeat(rough[:, :, None], 3, axis=2), valid, passes=5)
     return build_textured_pbr_mat(
         "Mat_Nomex_Gloves",
         make_packed_image("Tex_Gloves_Diff", col, is_srgb=True),
         make_packed_image("Tex_Gloves_Rough", rough_rgb, is_srgb=False),
-        metallic=0.02
+        make_packed_image("Tex_Gloves_Norm", nrm_rgb, is_srgb=False),
+        metallic=0.05, norm_strength=0.35
     )
+
+
+def _bind_object_to_bone(obj, arm_obj, bone_name):
+    obj.parent = arm_obj
+    for p in obj.data.polygons:
+        p.use_smooth = True
+    obj.data.update()
+    vg = obj.vertex_groups.new(name=bone_name)
+    vg.add([v.index for v in obj.data.vertices], 1.0, 'REPLACE')
+    mod = obj.modifiers.new("Armature", 'ARMATURE')
+    mod.object = arm_obj
+
+
+def _make_carbon_mat(name="Mat_Carbon_Twill", rough_val=0.22, clearcoat=0.85):
+    W = 512
+    jj, ii = np.mgrid[0:W, 0:W]
+    c = _twill_carbon_pattern(ii, jj, scale=0.22)
+    col = np.stack([0.018 + 0.058 * c, 0.020 + 0.060 * c, 0.024 + 0.068 * c], axis=-1)
+    rgh = np.repeat((rough_val + 0.08 * (1.0 - c))[:, :, None], 3, axis=2)
+    dx = np.roll(c, -1, axis=1) - np.roll(c, 1, axis=1)
+    dy = np.roll(c, -1, axis=0) - np.roll(c, 1, axis=0)
+    nrm = np.clip(np.stack([0.5 - dx * 0.25, 0.5 - dy * 0.25, np.ones_like(dx)], axis=-1), 0.0, 1.0)
+    mat = build_textured_pbr_mat(
+        name,
+        make_packed_image(f"Tex_{name}_Diff", col, is_srgb=True),
+        make_packed_image(f"Tex_{name}_Rough", rgh, is_srgb=False),
+        make_packed_image(f"Tex_{name}_Norm", nrm, is_srgb=False),
+        metallic=0.32, norm_strength=0.32
+    )
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf and "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = clearcoat
+        bsdf.inputs["Coat Roughness"].default_value = 0.06
+    return mat
+
+
+def paint_helmet_livery_mat(helmet_obj):
+    """Paints bespoke FIA 8860 Full-Face Helmet: Gloss Rosso Corsa + exposed Twill Carbon + Pearl swooshes + Italian Tricolore."""
+    W = 1024
+    res = rasterize_3d_to_uv(helmet_obj, size=W)
+    pos, nrm, valid = res
+    x, y, z = pos[:, :, 0], pos[:, :, 1], pos[:, :, 2]
+    ax = np.abs(x)
+    jj, ii = np.mgrid[0:W, 0:W]
+    carbon = _twill_carbon_pattern(ii, jj, scale=0.25)
+
+    # Gloss Rosso Corsa base
+    col = np.zeros((W, W, 3), dtype=np.float32)
+    col[:, :, 0] = 0.44
+    col[:, :, 1] = 0.012
+    col[:, :, 2] = 0.015
+    rough = np.full((W, W), 0.14, dtype=np.float32)
+
+    # Exposed diagonal twill carbon lower skirt, chin spoiler & rear ducktail diffuser
+    chin_skirt = (z < 1.678 + 0.025 * np.clip((y - 0.02) / 0.12, 0.0, 1.0)).astype(np.float32)
+    rear_diff = ((y < -0.095) & (z < 1.742)).astype(np.float32)
+    carbon_mask = np.clip(np.maximum(chin_skirt, rear_diff), 0.0, 1.0)
+    c_col = np.stack([0.016 + 0.062 * carbon, 0.018 + 0.065 * carbon, 0.022 + 0.072 * carbon], axis=-1)
+    col = col * (1.0 - carbon_mask[:, :, None]) + c_col * carbon_mask[:, :, None]
+    rough = rough * (1.0 - carbon_mask) + 0.24 * carbon_mask
+
+    # Crisp rubber neck gasket along bottom rim
+    rubber_rim = (z < 1.622).astype(np.float32)
+    col = col * (1.0 - rubber_rim[:, :, None]) + np.array([0.012, 0.012, 0.014], dtype=np.float32) * rubber_rim[:, :, None]
+    rough = rough * (1.0 - rubber_rim) + 0.86 * rubber_rim
+
+    # Sweeping Pearl-White sleek aero side swooshes leading back toward rear ducktail spoiler
+    swoosh_z = 1.682 + 0.055 * np.clip((0.08 - y) / 0.22, 0.0, 1.0)
+    swoosh = ((ax > 0.064) & (np.abs(z - swoosh_z) < 0.0075) & (y < 0.085)).astype(np.float32)
+    col = col * (1.0 - swoosh[:, :, None]) + np.array([0.84, 0.84, 0.82], dtype=np.float32) * swoosh[:, :, None]
+
+    # Slim Italian Tricolore crown racing stripe (y from front brow over top to rear ducktail)
+    in_stripe = (z > 1.755) | (y < -0.06)
+    g_band = in_stripe & (x > -0.022) & (x < -0.008)
+    w_band = in_stripe & (ax <= 0.008)
+    r_band = in_stripe & (x > 0.008) & (x < 0.022)
+    col[g_band] = np.array([0.012, 0.26, 0.07], dtype=np.float32)
+    col[w_band] = np.array([0.86, 0.86, 0.84], dtype=np.float32)
+    col[r_band] = np.array([0.52, 0.015, 0.018], dtype=np.float32)
+
+    # Dark anodized chin-vent recess & twin crown intake ducts
+    chin_vent = ((y > 0.130) & (z > 1.648) & (z < 1.676) & (ax < 0.044)).astype(np.float32)
+    col = col * (1.0 - chin_vent[:, :, None]) + np.array([0.012, 0.012, 0.015], dtype=np.float32) * chin_vent[:, :, None]
+    rough = rough * (1.0 - chin_vent) + 0.65 * chin_vent
+
+    col = dilate_uv_mask(col, valid, passes=6)
+    rough_rgb = dilate_uv_mask(np.repeat(rough[:, :, None], 3, axis=2), valid, passes=6)
+    mat = build_textured_pbr_mat(
+        "Mat_Driver_Helmet",
+        make_packed_image("Tex_Helmet_Diff", col, is_srgb=True),
+        make_packed_image("Tex_Helmet_Rough", rough_rgb, is_srgb=False),
+        metallic=0.38
+    )
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf and "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = 1.0
+        bsdf.inputs["Coat Roughness"].default_value = 0.04
+    return mat
+
+
+def paint_visor_mat():
+    """Creates glossy dark iridium-gold smoked mirror visor with charcoal top motorsport sun-strip."""
+    W = 512
+    jj, ii = np.mgrid[0:W, 0:W]
+    v = jj / float(W)
+    u = ii / float(W)
+    col = np.zeros((W, W, 3), dtype=np.float32)
+    # Subtle iridium blue-gold gradient across curved shield
+    col[:, :, 0] = 0.05 + 0.14 * np.sin(u * math.pi) * (1.0 - v)
+    col[:, :, 1] = 0.06 + 0.09 * np.sin(u * math.pi)
+    col[:, :, 2] = 0.11 + 0.10 * np.cos((u - 0.5) * math.pi)
+    # Top 22% matte charcoal sun strip + thin Rosso accent line
+    strip = (v > 0.78).astype(np.float32)
+    pin = ((v > 0.755) & (v <= 0.78)).astype(np.float32)
+    col = col * (1.0 - strip[:, :, None]) + np.array([0.015, 0.016, 0.020], dtype=np.float32) * strip[:, :, None]
+    col = col * (1.0 - pin[:, :, None]) + np.array([0.52, 0.016, 0.018], dtype=np.float32) * pin[:, :, None]
+    rough = np.full((W, W), 0.04, dtype=np.float32) + 0.55 * strip
+    mat = build_textured_pbr_mat(
+        "Mat_Driver_Visor",
+        make_packed_image("Tex_Visor_Diff", col, is_srgb=True),
+        make_packed_image("Tex_Visor_Rough", np.repeat(rough[:, :, None], 3, axis=2), is_srgb=False),
+        metallic=0.86
+    )
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf and "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = 1.0
+        bsdf.inputs["Coat Roughness"].default_value = 0.02
+    return mat
 
 
 def paint_hair_material():
-    """Creates natural soft matte-satin dark espresso-brown hair material (zero plastic glare/corduroy)."""
-    W = 512
-    jj, ii = np.mgrid[0:W, 0:W]
-    u = ii / float(W)
-    v = jj / float(W)
-    # Multi-frequency organic strand clusters without uniform periodic stripes
-    strand = (
-        0.45 * np.sin(u * 210.0 + 3.2 * np.sin(v * 11.0 + u * 5.0))
-        + 0.35 * np.sin(u * 430.0 + 1.8 * np.cos(v * 23.0))
-        + 0.20 * np.sin(u * 780.0 + v * 37.0)
-    )
-    macro = 0.5 + 0.5 * np.sin(u * 29.0 + 2.0 * np.cos(v * 17.0))
-    col = np.zeros((W, W, 3), dtype=np.float32)
-    col[:, :, 0] = 0.036 + 0.010 * strand + 0.008 * macro
-    col[:, :, 1] = 0.022 + 0.006 * strand + 0.005 * macro
-    col[:, :, 2] = 0.015 + 0.004 * strand + 0.003 * macro
-    rough = np.clip(0.76 - 0.08 * strand, 0.65, 0.88)
-    rough_rgb = np.repeat(rough[:, :, None], 3, axis=2)
-
-    dx = np.roll(strand, -1, axis=1) - np.roll(strand, 1, axis=1)
-    dy = np.roll(strand, -1, axis=0) - np.roll(strand, 1, axis=0)
-    nrm_rgb = np.clip(np.stack([0.5 - dx * 0.09, 0.5 - dy * 0.04, np.ones_like(dx)], axis=-1), 0.0, 1.0)
-
-    return build_textured_pbr_mat(
-        "Mat_Hair_Espresso",
-        make_packed_image("Tex_Hair_Diff", col, is_srgb=True),
-        make_packed_image("Tex_Hair_Rough", rough_rgb, is_srgb=False),
-        make_packed_image("Tex_Hair_Norm", nrm_rgb, is_srgb=False),
-        metallic=0.0, norm_strength=0.18
-    )
+    return _make_carbon_mat("Mat_Hair_Unused")
 
 
 # ---------------------------------------------------------------------------
@@ -481,263 +626,346 @@ def clean_jacket_geometry(top_obj):
     top_obj.data.update()
 
 
-def build_seamless_hair(arm_obj, head_obj):
-    """Creates a 100% seamless, smooth sculpted short-cropped hairstyle over Wolf3D_Head (zero mullet/neck flaps, zero crown split)."""
-    deps = bpy.context.evaluated_depsgraph_get()
-    head_bvh = BVHTree.FromObject(head_obj, deps)
+def build_fia_helmet_and_gear(arm_obj):
+    """Builds sculpted FIA 8860 Full-Face Helmet, Iridium Mirror Visor, Balaclava, Carbon HANS, Nomex Collar & Waist Belt."""
+    carbon_mat = _make_carbon_mat("Mat_Driver_Carbon", rough_val=0.22, clearcoat=0.85)
 
-    # Character faces +Y: back of skull is -Y (~-0.086), brow is +Y (~+0.115), top crown is Z~1.833
-    skull_center = Vector((0.0, 0.005, 1.732))
+    mat_balaclava = bpy.data.materials.new("Mat_Nomex_Balaclava")
+    mat_balaclava.use_nodes = True
+    bsdf_b = mat_balaclava.node_tree.nodes.get("Principled BSDF")
+    bsdf_b.inputs["Base Color"].default_value = (0.014, 0.015, 0.019, 1.0)
+    bsdf_b.inputs["Roughness"].default_value = 0.90
 
-    bm = bmesh.new()
-    bmesh.ops.create_icosphere(bm, subdivisions=5, radius=0.145)
-    bm.verts.ensure_lookup_table()
-    bm.faces.ensure_lookup_table()
+    mat_metal = bpy.data.materials.new("Mat_Helmet_Titanium")
+    mat_metal.use_nodes = True
+    bsdf_m = mat_metal.node_tree.nodes.get("Principled BSDF")
+    bsdf_m.inputs["Base Color"].default_value = (0.62, 0.64, 0.68, 1.0)
+    bsdf_m.inputs["Metallic"].default_value = 0.94
+    bsdf_m.inputs["Roughness"].default_value = 0.22
 
-    def hairline_z_min(x, y):
-        ax = abs(x)
-        # Forehead / face opening (+Y)
-        if y > 0.025:
-            base_front = 1.758 - 0.015 * min(1.0, (ax / 0.062) ** 2)
-            sideburn_dip = 0.042 * max(0.0, min(1.0, (ax - 0.058) / 0.018)) * max(0.0, 1.0 - abs(y - 0.030) / 0.022)
-            brow_guard = 0.060 * max(0.0, (y - 0.078) / 0.028)
-            return base_front - sideburn_dip + brow_guard
-        t_back = max(0.0, min(1.0, (-y - 0.012) / 0.050))
-        back_z = 1.694 - 0.022 * t_back + 0.024 * min(1.0, (ax / 0.072) ** 1.5)
-        # Smooth arch kissing top of ear helix at Z=1.724 without biting into temple
-        ear_mask = max(0.0, min(1.0, (ax - 0.058) / 0.014)) * max(0.0, 1.0 - abs(y + 0.004) / 0.030)
-        z_ear = 1.690 + 0.034 * ear_mask
-        return max(1.672, back_z, z_ear)
+    # 1. Wolf3D_Head_Balaclava: seamless matte charcoal Nomex neck sleeve bridging collar -> inside helmet base
+    bm_bl = bmesh.new()
+    rings = []
+    for zi, rx, ry, yoff in [
+        (1.485, 0.072, 0.078, -0.002),
+        (1.545, 0.068, 0.076,  0.002),
+        (1.615, 0.076, 0.088,  0.012),
+        (1.690, 0.086, 0.100,  0.018),
+    ]:
+        ring = []
+        for s in range(24):
+            a = 2.0 * math.pi * s / 24.0
+            ring.append(bm_bl.verts.new(Vector((math.sin(a) * rx, yoff + math.cos(a) * ry, zi))))
+        rings.append(ring)
+    for r in range(len(rings) - 1):
+        for s in range(24):
+            sn = (s + 1) % 24
+            bm_bl.faces.new((rings[r][s], rings[r][sn], rings[r + 1][sn], rings[r + 1][s]))
+    bmesh.ops.recalc_face_normals(bm_bl, faces=bm_bl.faces)
+    me_bl = bpy.data.meshes.new("Wolf3D_Head_Balaclava_Mesh")
+    bm_bl.to_mesh(me_bl)
+    bm_bl.free()
+    obj_bl = bpy.data.objects.new("Wolf3D_Head_Balaclava", me_bl)
+    bpy.context.scene.collection.objects.link(obj_bl)
+    obj_bl.data.materials.append(mat_balaclava)
+    _bind_object_to_bone(obj_bl, arm_obj, "Neck")
 
-    vert_d = {}
-    vert_pt = {}
+    # 2. Wolf3D_Helmet: sculpted Bell HP7 / Schuberth SF4 aero full-face shell + chin bar + rear ducktail + sleek carbon vents
+    hc = Vector((0.0, 0.014, 1.706))
+    bm_h = bmesh.new()
+    bmesh.ops.create_uvsphere(bm_h, u_segments=44, v_segments=28, radius=1.0)
+    for v in bm_h.verts:
+        nx, ny, nz = v.co.x, v.co.y, v.co.z
+        rx = 0.128
+        ry = 0.148
+        rz = 0.132
+        # Soft chin/skirt taper below equator
+        skirt = 1.0 - 0.14 * max(0.0, (-nz - 0.25) / 0.75) ** 1.4
+        px = nx * rx * skirt
+        py = ny * ry * skirt
+        pz = nz * rz
+        # Cut flat ergonomic base opening around neck
+        if pz < -0.104:
+            pz = -0.104 - 0.012 * ((pz + 0.104) / -0.028)
+        # Forward aerodynamic chin bar + subtle spoiler lip (+Y)
+        if ny > 0.28 and -0.78 < nz < -0.10:
+            chin_w = max(0.0, (ny - 0.28) / 0.72) ** 1.2 * max(0.0, 1.0 - abs(nz + 0.45) / 0.38)
+            py += 0.026 * chin_w
+            px *= (1.0 - 0.08 * chin_w)
+        # Rear ducktail aero wing (-Y)
+        if ny < -0.35 and -0.25 < nz < 0.72:
+            tail_w = max(0.0, (-ny - 0.35) / 0.65) ** 1.4 * max(0.0, 1.0 - abs(nz - 0.26) / 0.48)
+            py -= 0.036 * tail_w
+            pz += 0.008 * tail_w
+        # Recessed eyeport bezel pocket behind curved visor
+        ang_front = math.atan2(abs(nx), max(1e-4, ny))
+        if ny > 0.22 and ang_front < 1.10 and -0.20 < nz < 0.38:
+            ez_in = (1.0 - max(0.0, abs(nz - 0.09) - 0.22) / 0.07)
+            ea_in = (1.0 - max(0.0, ang_front - 0.96) / 0.14)
+            recess = max(0.0, min(1.0, ez_in)) * max(0.0, min(1.0, ea_in))
+            py -= 0.008 * recess
+            px *= (1.0 - 0.025 * recess)
+        v.co = hc + Vector((px, py, pz))
 
-    for v in bm.verts:
-        p_probe = skull_center + v.co
-        # Reject lower neck probes before projecting so no vertex ever snaps to neck/cheek!
-        if p_probe.z < 1.645:
-            vert_d[v.index] = -0.01
-            vert_pt[v.index] = p_probe
-            continue
-        loc, norm, idx, dist = head_bvh.find_nearest(p_probe)
-        if loc is None or loc.z < 1.660:
-            vert_d[v.index] = -0.01
-            vert_pt[v.index] = p_probe
-            continue
+    # Sleek low-profile dark carbon crown scoop ducts (separate carbon material so no red knobs!)
+    bm_sc = bmesh.new()
+    for sx in (-1.0, 1.0):
+        res_s = bmesh.ops.create_cube(bm_sc, size=1.0)
+        for v in res_s["verts"]:
+            vx = v.co.x * 0.022
+            vy = v.co.y * 0.072
+            vz = v.co.z * 0.010 * (0.45 if v.co.y > 0 else 1.0)
+            v.co = hc + Vector((sx * 0.036 + vx, -0.012 + vy, 0.125 + vz))
+    me_sc = bpy.data.meshes.new("Wolf3D_Helmet_Vents_Mesh")
+    bm_sc.to_mesh(me_sc)
+    bm_sc.free()
+    obj_sc = bpy.data.objects.new("Wolf3D_Helmet_Vents", me_sc)
+    bpy.context.scene.collection.objects.link(obj_sc)
+    obj_sc.data.materials.append(carbon_mat)
+    _bind_object_to_bone(obj_sc, arm_obj, "Head")
 
-        # Clamp out ear-cartilage protrusion so hair smoothly clears the ear shell without jagged spikes
-        if abs(loc.x) > 0.072 and -0.032 < loc.y < 0.026 and loc.z < 1.742:
-            loc = Vector((math.copysign(0.072, loc.x), loc.y, loc.z))
-            norm = (loc - skull_center).normalized()
-
-        x, y, z = loc.x, loc.y, loc.z
-        z_min = hairline_z_min(x, y)
-        margin = z - z_min
-        if y > 0.088 and z < 1.770:
-            margin = min(margin, -0.008)
-        if abs(x) > 0.064 and -0.028 < y < 0.024 and z < 1.712:
-            margin = min(margin, -0.005)
-
-        if margin <= 0.0:
-            d = -0.0020
-        else:
-            fade = min(1.0, margin / 0.024)
-            fade = fade * fade * (3.0 - 2.0 * fade)
-            top_full = max(0.0, min(1.0, (z - 1.720) / 0.080))
-            top_full = top_full * top_full * (3.0 - 2.0 * top_full)
-            part_bump = 0.0025 * math.exp(-((x - 0.028) / 0.050) ** 2) * top_full
-            fringe_lift = 0.0035 * max(0.0, min(1.0, (y - 0.045) / 0.045)) * top_full
-            d = 0.0040 * fade + 0.0135 * fade * top_full + part_bump + fringe_lift
-
-        rad_dir = (loc - skull_center).normalized()
-        out_dir = (norm * 0.40 + rad_dir * 0.60).normalized()
-        vert_d[v.index] = d
-        vert_pt[v.index] = loc + out_dir * d
-
-    del_faces = [f for f in bm.faces if not any(vert_d[v.index] > -0.0008 for v in f.verts)]
-    for v in bm.verts:
-        v.co = vert_pt[v.index]
-
-    if del_faces:
-        bmesh.ops.delete(bm, geom=del_faces, context='FACES')
-    loose_v = [v for v in bm.verts if not v.link_faces]
-    if loose_v:
-        bmesh.ops.delete(bm, geom=loose_v, context='VERTS')
-
-    # Keep ONLY the main connected crown hair island (eliminates any stray cheek/ear specks!)
-    islands = get_islands_bm(bm)
-    if len(islands) > 1:
-        islands.sort(key=lambda item: len(item[0]), reverse=True)
-        stray_faces = []
-        for comp, _, _, _ in islands[1:]:
-            stray_faces.extend(comp)
-        if stray_faces:
-            bmesh.ops.delete(bm, geom=stray_faces, context='FACES')
-        loose_v = [v for v in bm.verts if not v.link_faces]
-        if loose_v:
-            bmesh.ops.delete(bm, geom=loose_v, context='VERTS')
-
-    # Smooth ALL non-boundary verts generously for silky rounded cranial contour (zero boxy facets!)
-    interior_vs = [v for v in bm.verts if not v.is_boundary]
-    bmesh.ops.smooth_vert(bm, verts=interior_vs, factor=0.50, use_axis_x=True, use_axis_y=True, use_axis_z=True)
-    bmesh.ops.smooth_vert(bm, verts=interior_vs, factor=0.45, use_axis_x=True, use_axis_y=True, use_axis_z=True)
-
-    # Remove tiny degenerate faces before UV assignment so MikkTSpace tangents are 100% unit length
-    deg_faces = [f for f in bm.faces if f.calc_area() < 1e-8]
-    if deg_faces:
-        bmesh.ops.delete(bm, geom=deg_faces, context='FACES')
-
-    # Smooth seamless stereographic UV projected from inside neck base (0,0,-0.12):
-    # ZERO pole on crown, ZERO atan2 wrap seam, 100% strictly positive UV area on every hair face!
-    uv_layer = bm.loops.layers.uv.new("UVMap")
-    uv_origin = Vector((0.0, 0.0, -0.12))
-    for f in bm.faces:
+    # Seamless spherical-equirectangular UV without pole overlap
+    uv_l = bm_h.loops.layers.uv.new("UVMap")
+    for f in bm_h.faces:
+        us = []
         for l in f.loops:
-            d = l.vert.co - skull_center - uv_origin
-            inv_r = 0.44 / max(1e-4, d.length)
-            l[uv_layer].uv = (0.5 + d.x * inv_r, 0.5 + d.y * inv_r)
+            d = (l.vert.co - hc).normalized()
+            u = 0.5 + math.atan2(d.x, d.y) / (2.0 * math.pi)
+            v = 0.5 + math.asin(max(-1.0, min(1.0, d.z))) / math.pi
+            us.append(u)
+            l[uv_l].uv = (u, v)
+        if max(us) - min(us) > 0.5:
+            for l in f.loops:
+                if l[uv_l].uv.x < 0.25:
+                    l[uv_l].uv.x += 1.0
 
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    me = bpy.data.meshes.new("Wolf3D_Hair_Mesh")
-    bm.to_mesh(me)
-    bm.free()
+    bmesh.ops.recalc_face_normals(bm_h, faces=bm_h.faces)
+    me_h = bpy.data.meshes.new("Wolf3D_Helmet_Mesh")
+    bm_h.to_mesh(me_h)
+    bm_h.free()
+    obj_h = bpy.data.objects.new("Wolf3D_Helmet", me_h)
+    bpy.context.scene.collection.objects.link(obj_h)
+    obj_h.data.materials.append(paint_helmet_livery_mat(obj_h))
+    _bind_object_to_bone(obj_h, arm_obj, "Head")
 
-    hair_obj = bpy.data.objects.new("Wolf3D_Hair", me)
-    bpy.context.scene.collection.objects.link(hair_obj)
-    hair_obj.parent = arm_obj
-    hair_obj.data.materials.append(paint_hair_material())
-    for p in hair_obj.data.polygons:
-        p.use_smooth = True
+    # Twin Titanium Visor Pivot Hinges on Helmet temples
+    bm_pv = bmesh.new()
+    for sx in (-1.0, 1.0):
+        res_c = bmesh.ops.create_cone(bm_pv, cap_ends=True, cap_tris=False, segments=16, radius1=0.016, radius2=0.014, depth=0.012)
+        rot_y = Matrix.Rotation(sx * math.pi * 0.5, 4, 'Y')
+        for v in res_c["verts"]:
+            v.co = (rot_y @ v.co) + hc + Vector((sx * 0.125, 0.022, 0.016))
+    me_pv = bpy.data.meshes.new("Wolf3D_Helmet_Pivots_Mesh")
+    bm_pv.to_mesh(me_pv)
+    bm_pv.free()
+    obj_pv = bpy.data.objects.new("Wolf3D_Helmet_Pivots", me_pv)
+    bpy.context.scene.collection.objects.link(obj_pv)
+    obj_pv.data.materials.append(mat_metal)
+    _bind_object_to_bone(obj_pv, arm_obj, "Head")
 
-    vg = hair_obj.vertex_groups.new(name="Head")
-    vg.add([v.index for v in hair_obj.data.vertices], 1.0, 'REPLACE')
-    mod = hair_obj.modifiers.new("Armature", 'ARMATURE')
-    mod.object = arm_obj
-    return hair_obj
+    # 3. Wolf3D_Visor: curved mirror-tinted iridium shield wrapping flush into recessed eyeport bezel
+    bm_v = bmesh.new()
+    nu, nv = 32, 10
+    v_grid = []
+    for iv in range(nv + 1):
+        tv = iv / float(nv)
+        nz = -0.17 + tv * 0.53  # z ~ 1.706 .. 1.776
+        row = []
+        for iu in range(nu + 1):
+            tu = iu / float(nu)
+            ang = (tu - 0.5) * 2.0 * math.radians(66.0)
+            r_scale = math.sqrt(max(0.15, 1.0 - nz * nz))
+            px = math.sin(ang) * 0.130 * r_scale
+            py = math.cos(ang) * 0.151 * r_scale
+            pz = nz * 0.132
+            row.append(bm_v.verts.new(hc + Vector((px, py, pz))))
+        v_grid.append(row)
+    uv_v = bm_v.loops.layers.uv.new("UVMap")
+    for iv in range(nv):
+        for iu in range(nu):
+            f = bm_v.faces.new((v_grid[iv][iu], v_grid[iv][iu + 1], v_grid[iv + 1][iu + 1], v_grid[iv + 1][iu]))
+            f.loops[0][uv_v].uv = (iu / float(nu), iv / float(nv))
+            f.loops[1][uv_v].uv = ((iu + 1) / float(nu), iv / float(nv))
+            f.loops[2][uv_v].uv = ((iu + 1) / float(nu), (iv + 1) / float(nv))
+            f.loops[3][uv_v].uv = (iu / float(nu), (iv + 1) / float(nv))
+    bmesh.ops.solidify(bm_v, geom=bm_v.faces[:], thickness=0.003)
+    bmesh.ops.recalc_face_normals(bm_v, faces=bm_v.faces)
+    me_v = bpy.data.meshes.new("Wolf3D_Visor_Mesh")
+    bm_v.to_mesh(me_v)
+    bm_v.free()
+    obj_v = bpy.data.objects.new("Wolf3D_Visor", me_v)
+    bpy.context.scene.collection.objects.link(obj_v)
+    obj_v.data.materials.append(paint_visor_mat())
+    _bind_object_to_bone(obj_v, arm_obj, "Head")
 
+    # 4. Driver_Suit_Collar: crisp tailored high Nomex fireproof collar eliminating tuxedo V-neck completely!
+    bm_cl = bmesh.new()
+    cl_rings = []
+    for zi, rx, ry, yoff in [
+        (1.485, 0.088, 0.088, -0.002),
+        (1.525, 0.082, 0.084,  0.002),
+        (1.565, 0.076, 0.079,  0.004),
+    ]:
+        ring = []
+        for s in range(28):
+            a = 2.0 * math.pi * s / 28.0
+            ring.append(bm_cl.verts.new(Vector((math.sin(a) * rx, yoff + math.cos(a) * ry, zi))))
+        cl_rings.append(ring)
+    for r in range(len(cl_rings) - 1):
+        for s in range(28):
+            sn = (s + 1) % 28
+            bm_cl.faces.new((cl_rings[r][s], cl_rings[r][sn], cl_rings[r + 1][sn], cl_rings[r + 1][s]))
+    # Front Velcro throat latch tab
+    res_tb = bmesh.ops.create_cube(bm_cl, size=1.0)
+    for v in res_tb["verts"]:
+        v.co = Vector((v.co.x * 0.056, 0.082 + v.co.y * 0.014, 1.540 + v.co.z * 0.032))
+    bmesh.ops.solidify(bm_cl, geom=bm_cl.faces[:], thickness=0.008)
+    bmesh.ops.recalc_face_normals(bm_cl, faces=bm_cl.faces)
+    me_cl = bpy.data.meshes.new("Driver_Suit_Collar_Mesh")
+    bm_cl.to_mesh(me_cl)
+    bm_cl.free()
+    obj_cl = bpy.data.objects.new("Driver_Suit_Collar", me_cl)
+    bpy.context.scene.collection.objects.link(obj_cl)
+    obj_cl.data.materials.append(mat_balaclava)
+    _bind_object_to_bone(obj_cl, arm_obj, "Spine2")
 
-def build_aviator_sunglasses(arm_obj, head_obj):
-    """Builds sleek motorsport titanium aviator sunglasses fitted cleanly to eyes & nose bridge."""
-    deps = bpy.context.evaluated_depsgraph_get()
-    head_bvh = BVHTree.FromObject(head_obj, deps)
+    # 4B. Driver_Suit_Chest_Insert: fills open RPM tuxedo lapel gap into a seamless zipped FIA racing suit!
+    mat_suit_red = bpy.data.materials.new("Mat_Suit_Rosso_Solid")
+    mat_suit_red.use_nodes = True
+    bsdf_sr = mat_suit_red.node_tree.nodes.get("Principled BSDF")
+    bsdf_sr.inputs["Base Color"].default_value = (0.36, 0.012, 0.015, 1.0)
+    bsdf_sr.inputs["Roughness"].default_value = 0.78
 
-    # Locate exact nose bridge forward surface at Z=1.728, X=0 (facing +Y)
-    loc_nose, _, _, _ = head_bvh.find_nearest(Vector((0.0, 0.16, 1.726)))
-    nose_y = loc_nose.y if loc_nose else 0.115
-    lens_y = max(nose_y + 0.003, 0.116)
-    eye_z = 1.722
+    bm_ch = bmesh.new()
+    ch_rings = []
+    for zi, rx, y_front in [
+        (1.030, 0.120, 0.104),
+        (1.160, 0.118, 0.112),
+        (1.300, 0.124, 0.122),
+        (1.425, 0.116, 0.114),
+        (1.515, 0.088, 0.086),
+    ]:
+        ring = []
+        for s in range(13):
+            t = (s / 12.0) * 2.0 - 1.0
+            px = t * rx
+            py = y_front - 0.036 * (t * t)
+            ring.append(bm_ch.verts.new(Vector((px, py, zi))))
+        ch_rings.append(ring)
+    for r in range(len(ch_rings) - 1):
+        for s in range(12):
+            bm_ch.faces.new((ch_rings[r][s], ch_rings[r][s + 1], ch_rings[r + 1][s + 1], ch_rings[r + 1][s]))
+    bmesh.ops.solidify(bm_ch, geom=bm_ch.faces[:], thickness=0.014)
+    bmesh.ops.recalc_face_normals(bm_ch, faces=bm_ch.faces)
+    me_ch = bpy.data.meshes.new("Driver_Suit_Chest_Mesh")
+    bm_ch.to_mesh(me_ch)
+    bm_ch.free()
+    obj_ch = bpy.data.objects.new("Driver_Suit_Chest", me_ch)
+    bpy.context.scene.collection.objects.link(obj_ch)
+    obj_ch.data.materials.append(mat_balaclava)
+    _bind_object_to_bone(obj_ch, arm_obj, "Spine2")
 
-    mat_frame = bpy.data.materials.new("Mat_Titanium_Frame")
-    mat_frame.use_nodes = True
-    bsdf_f = mat_frame.node_tree.nodes.get("Principled BSDF")
-    bsdf_f.inputs["Base Color"].default_value = (0.12, 0.13, 0.15, 1.0)
-    bsdf_f.inputs["Metallic"].default_value = 0.92
-    bsdf_f.inputs["Roughness"].default_value = 0.22
+    # Center brushed metallic racing zipper strip on chest insert
+    bm_zp = bmesh.new()
+    res_zp = bmesh.ops.create_cube(bm_zp, size=1.0)
+    for v in res_zp["verts"]:
+        tz = 0.5 + v.co.z
+        v.co = Vector((v.co.x * 0.012, 0.116 + 0.008 * math.sin(tz * math.pi) + v.co.y * 0.006, 1.045 + tz * 0.455))
+    me_zp = bpy.data.meshes.new("Driver_Suit_Zip_Mesh")
+    bm_zp.to_mesh(me_zp)
+    bm_zp.free()
+    obj_zp = bpy.data.objects.new("Driver_Suit_Zip", me_zp)
+    bpy.context.scene.collection.objects.link(obj_zp)
+    obj_zp.data.materials.append(mat_metal)
+    _bind_object_to_bone(obj_zp, arm_obj, "Spine2")
 
-    mat_lens = bpy.data.materials.new("Mat_Aviator_Lens")
-    mat_lens.use_nodes = True
-    bsdf_l = mat_lens.node_tree.nodes.get("Principled BSDF")
-    bsdf_l.inputs["Base Color"].default_value = (0.04, 0.06, 0.09, 1.0)
-    bsdf_l.inputs["Metallic"].default_value = 0.35
-    bsdf_l.inputs["Roughness"].default_value = 0.05
-    if "Coat Weight" in bsdf_l.inputs:
-        bsdf_l.inputs["Coat Weight"].default_value = 1.0
-        bsdf_l.inputs["Coat Roughness"].default_value = 0.02
-    bsdf_l.inputs["Alpha"].default_value = 0.88
+    # 5. Driver_Suit_Belt: seamless fitted motorsport Velcro waist belt eliminating jacket/trouser gap 100%!
+    bm_bt = bmesh.new()
+    bt_rings = []
+    for zi, rx, ry, yoff in [
+        (0.985, 0.168, 0.118, 0.008),
+        (1.022, 0.172, 0.122, 0.010),
+        (1.058, 0.169, 0.119, 0.008),
+    ]:
+        ring = []
+        for s in range(32):
+            a = 2.0 * math.pi * s / 32.0
+            ring.append(bm_bt.verts.new(Vector((math.sin(a) * rx, yoff + math.cos(a) * ry, zi))))
+        bt_rings.append(ring)
+    for r in range(len(bt_rings) - 1):
+        for s in range(32):
+            sn = (s + 1) % 32
+            bm_bt.faces.new((bt_rings[r][s], bt_rings[r][sn], bt_rings[r + 1][sn], bt_rings[r + 1][s]))
+    # Front racing buckle block
+    res_bk = bmesh.ops.create_cube(bm_bt, size=1.0)
+    for v in res_bk["verts"]:
+        v.co = Vector((v.co.x * 0.072, 0.129 + v.co.y * 0.018, 1.022 + v.co.z * 0.044))
+    bmesh.ops.solidify(bm_bt, geom=bm_bt.faces[:], thickness=0.010)
+    bmesh.ops.recalc_face_normals(bm_bt, faces=bm_bt.faces)
+    me_bt = bpy.data.meshes.new("Driver_Suit_Belt_Mesh")
+    bm_bt.to_mesh(me_bt)
+    bm_bt.free()
+    obj_bt = bpy.data.objects.new("Driver_Suit_Belt", me_bt)
+    bpy.context.scene.collection.objects.link(obj_bt)
+    obj_bt.data.materials.append(mat_balaclava)
+    _bind_object_to_bone(obj_bt, arm_obj, "Hips")
 
-    me = bpy.data.meshes.new("Wolf3D_Sunglasses_Mesh")
-    obj = bpy.data.objects.new("Wolf3D_Sunglasses", me)
-    bpy.context.scene.collection.objects.link(obj)
-    obj.data.materials.append(mat_frame)  # slot 0
-    obj.data.materials.append(mat_lens)   # slot 1
+    # 6. Driver_HANS: sculpted carbon fiber horseshoe Head-and-Neck Support collar sitting on shoulders
+    bm_hn = bmesh.new()
+    nu_h = 26
+    h_pts = []
+    for i in range(nu_h + 1):
+        t = (i / float(nu_h)) * 2.0 - 1.0  # -1 = left front, 0 = rear neck arch, +1 = right front
+        ang = t * math.radians(122.0)
+        x_p = math.sin(ang) * 0.118
+        y_p = -math.cos(ang) * 0.112 + 0.008
+        rear_lift = 0.088 * math.exp(-(t * t) / 0.16)
+        z_p = 1.505 + rear_lift + 0.025 * (1.0 - abs(t))
+        h_pts.append(Vector((x_p, y_p, z_p)))
+    rings = []
+    for i, p in enumerate(h_pts):
+        tang = (h_pts[min(nu_h, i + 1)] - h_pts[max(0, i - 1)]).normalized()
+        up = Vector((0, 0, 1))
+        lat = tang.cross(up).normalized()
+        t_abs = abs((i / float(nu_h)) * 2.0 - 1.0)
+        w = 0.024 + 0.012 * (1.0 - t_abs)
+        th = 0.012
+        rings.append([
+            bm_hn.verts.new(p - lat * w - up * th),
+            bm_hn.verts.new(p + lat * w - up * th),
+            bm_hn.verts.new(p + lat * w + up * th),
+            bm_hn.verts.new(p - lat * w + up * th),
+        ])
+    for i in range(len(rings) - 1):
+        for s in range(4):
+            sn = (s + 1) % 4
+            bm_hn.faces.new((rings[i][s], rings[i][sn], rings[i + 1][sn], rings[i + 1][s]))
+    bm_hn.faces.new((rings[0][3], rings[0][2], rings[0][1], rings[0][0]))
+    bm_hn.faces.new((rings[-1][0], rings[-1][1], rings[-1][2], rings[-1][3]))
+    # Twin helmet tether straps tucked cleanly from rear HANS arch into helmet lower skirt
+    for sx in (-1.0, 1.0):
+        res_st = bmesh.ops.create_cube(bm_hn, size=1.0)
+        for v in res_st["verts"]:
+            tz = 0.5 + v.co.z
+            v.co = Vector((
+                sx * (0.064 + 0.032 * tz) + v.co.x * 0.014,
+                -0.090 + 0.058 * tz + v.co.y * 0.005,
+                1.575 + 0.048 * tz
+            ))
+    bmesh.ops.recalc_face_normals(bm_hn, faces=bm_hn.faces)
+    uv_hn = bm_hn.loops.layers.uv.new("UVMap")
+    for f in bm_hn.faces:
+        for l in f.loops:
+            l[uv_hn].uv = (l.vert.co.x * 4.0 + 0.5, l.vert.co.y * 4.0 + l.vert.co.z * 2.0)
+    me_hn = bpy.data.meshes.new("Driver_HANS_Mesh")
+    bm_hn.to_mesh(me_hn)
+    bm_hn.free()
+    obj_hn = bpy.data.objects.new("Driver_HANS", me_hn)
+    bpy.context.scene.collection.objects.link(obj_hn)
+    obj_hn.data.materials.append(carbon_mat)
+    _bind_object_to_bone(obj_hn, arm_obj, "Spine2")
 
-    bm = bmesh.new()
-
-    def add_tube(pts, rad=0.0018, segs=8, mat_idx=0):
-        rings = []
-        for i, p in enumerate(pts):
-            if i == 0:
-                tang = (pts[1] - pts[0]).normalized()
-            elif i == len(pts) - 1:
-                tang = (pts[-1] - pts[-2]).normalized()
-            else:
-                tang = (pts[i + 1] - pts[i - 1]).normalized()
-            up = Vector((0, 0, 1)) if abs(tang.z) < 0.9 else Vector((1, 0, 0))
-            n1 = tang.cross(up).normalized()
-            n2 = tang.cross(n1).normalized()
-            ring = []
-            for s in range(segs):
-                a = 2.0 * math.pi * s / segs
-                ring.append(bm.verts.new(p + (n1 * math.cos(a) + n2 * math.sin(a)) * rad))
-            rings.append(ring)
-        for i in range(len(rings) - 1):
-            for s in range(segs):
-                sn = (s + 1) % segs
-                f = bm.faces.new((rings[i][s], rings[i][sn], rings[i + 1][sn], rings[i + 1][s]))
-                f.material_index = mat_idx
-
-    # Sculpted curved lens + rim for left (-X) and right (+X) eye
-    for sign in (-1.0, 1.0):
-        cx = sign * 0.0325
-        ring_pts = []
-        n_rim = 24
-        for k in range(n_rim + 1):
-            a = 2.0 * math.pi * k / n_rim
-            # Teardrop aviator contour: slightly wider outward, drops inward/down cleanly
-            dx = 0.0235 * math.cos(a)
-            dz = 0.0175 * math.sin(a) - 0.003 * max(0.0, -math.sin(a)) * (1.0 - 0.4 * sign * math.cos(a))
-            px = cx + dx
-            pz = eye_z + dz
-            # Wrap lens curvature cleanly around face
-            py = lens_y - 0.85 * ((px - sign * 0.018) ** 2) - 0.15 * abs(dz)
-            ring_pts.append(Vector((px, py, pz)))
-        add_tube(ring_pts, rad=0.0017, segs=8, mat_idx=0)
-
-        # Lens fill fan (slot 1 = dark iridium lens)
-        c_y = lens_y - 0.85 * ((cx - sign * 0.018) ** 2) + 0.001
-        c_v = bm.verts.new(Vector((cx, c_y, eye_z)))
-        rim_vs = [bm.verts.new(p) for p in ring_pts[:-1]]
-        for k in range(n_rim):
-            f = bm.faces.new((c_v, rim_vs[k], rim_vs[(k + 1) % n_rim]))
-            f.material_index = 1
-
-        # Temple arms wrapping back above ear
-        hx = cx + sign * 0.023
-        hy = lens_y - 0.005
-        arm_pts = [
-            Vector((hx, hy, eye_z + 0.007)),
-            Vector((sign * 0.068, hy - 0.022, eye_z + 0.008)),
-            Vector((sign * 0.081, 0.020, eye_z + 0.009)),
-            Vector((sign * 0.082, -0.022, eye_z + 0.002)),
-            Vector((sign * 0.079, -0.042, eye_z - 0.014)),
-        ]
-        add_tube(arm_pts, rad=0.0016, segs=8, mat_idx=0)
-
-    # Double bridge & brow bar
-    add_tube([
-        Vector((-0.013, lens_y + 0.001, eye_z + 0.015)),
-        Vector((0.0, lens_y + 0.004, eye_z + 0.016)),
-        Vector((0.013, lens_y + 0.001, eye_z + 0.015)),
-    ], rad=0.0015, segs=8, mat_idx=0)
-    add_tube([
-        Vector((-0.011, lens_y + 0.001, eye_z + 0.004)),
-        Vector((0.0, lens_y + 0.0045, eye_z + 0.005)),
-        Vector((0.011, lens_y + 0.001, eye_z + 0.004)),
-    ], rad=0.0014, segs=8, mat_idx=0)
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(me)
-    bm.free()
-
-    obj.parent = arm_obj
-    for p in obj.data.polygons:
-        p.use_smooth = True
-
-    vg = obj.vertex_groups.new(name="Head")
-    vg.add([v.index for v in obj.data.vertices], 1.0, 'REPLACE')
-    mod = obj.modifiers.new("Armature", 'ARMATURE')
-    mod.object = arm_obj
-    return obj
+    return obj_h, obj_v, obj_bl, obj_hn
 
 
 # ---------------------------------------------------------------------------
@@ -843,23 +1071,25 @@ def chain_mat(arm_obj, bone_name, parent_arm_mat, euler_xyz=(0.0, 0.0, 0.0), loc
 
 
 def set_finger_curl(arm_obj, side, amount_dict):
-    """Curls fingers naturally (positive/negative bend checked against local bone Z/X)."""
-    # After 180° flip, Left is -X, Right is +X; finger rest +Y curls inward toward palm via positive X-rot or negative X-rot?
-    # Better: measure palm inward direction dynamically or use clean small bend (tested via LeftHand axis!)
-    # Note from inspect: LeftHand X=[0.26, 0.94, -0.22] before flip -> after flip X=[-0.26, -0.94, -0.22] (still pointing forward/inward along palm!),
-    # Y (finger direction) = down-out; curling fingers inward bends around local Z/X!
+    """Curls fingers naturally around palm (+Z) with graduated proximal/intermediate/distal flexion."""
+    # Confirmed from readyplayer.me.glb bone axes:
+    # LeftHand  localX = [-0.26, -0.94, -0.22] (Index->Pinky), localZ = [+0.83, -0.10, -0.54] (PALM!)
+    # RightHand localX = [-0.26, +0.94, +0.22] (Pinky->Index), localZ = [-0.83, -0.10, -0.54] (PALM!)
+    # Positive rotation around localX curls both Left & Right fingers inward toward PALM (+Z)!
+    seg_weights = {'1': 0.85, '2': 1.05, '3': 0.65}
     for f_name, ang in amount_dict.items():
         for seg in ('1', '2', '3'):
             bn = f"{side}Hand{f_name}{seg}"
             pb = arm_obj.pose.bones.get(bn)
             if pb:
                 pb.rotation_mode = 'QUATERNION'
-                # ReadyPlayerMe fingers curl around local Z (Thumb) or local X (fingers)
+                w = seg_weights[seg]
                 if f_name == 'Thumb':
+                    # Tuck thumb softly forward & inward onto inner steering wheel rim bolster
                     s = -1.0 if side == 'Left' else 1.0
-                    pb.rotation_quaternion = Euler((ang * 0.4, 0.0, s * ang * 0.55), 'XYZ').to_quaternion()
+                    pb.rotation_quaternion = Euler((ang * 0.42 * w, 0.0, s * ang * 0.48 * w), 'XYZ').to_quaternion()
                 else:
-                    pb.rotation_quaternion = Euler((ang, 0.0, 0.0), 'XYZ').to_quaternion()
+                    pb.rotation_quaternion = Euler((ang * w, 0.0, 0.0), 'XYZ').to_quaternion()
 
 
 # ---------------------------------------------------------------------------
@@ -872,7 +1102,6 @@ def build_clean_motorsport_rig():
     bpy.context.view_layer.update()
 
     keep_meshes = {
-        'EyeLeft', 'EyeRight', 'Wolf3D_Head', 'Wolf3D_Teeth',
         'Wolf3D_Body', 'Wolf3D_Outfit_Bottom', 'Wolf3D_Outfit_Footwear', 'Wolf3D_Outfit_Top',
     }
     for o in list(bpy.data.objects):
@@ -945,10 +1174,8 @@ def build_clean_motorsport_rig():
     body_obj.data.materials.clear()
     body_obj.data.materials.append(paint_body_gloves_material(body_obj))
 
-    # Build seamless continuous cropped hair + sleek aviator sunglasses
-    head_obj = bpy.data.objects['Wolf3D_Head']
-    build_seamless_hair(arm, head_obj)
-    build_aviator_sunglasses(arm, head_obj)
+    # Build FIA 8860 Full-Face Helmet, Mirror Visor, Balaclava, Carbon HANS, Nomex Collar & Waist Belt
+    build_fia_helmet_and_gear(arm)
 
     for o in bpy.data.objects:
         if o.type == 'MESH':
@@ -1158,6 +1385,40 @@ def build_walker_glb():
     )
     print(f"Exported {OUT_WALKER} cleanly!")
 
+    # Render front & rear hero views of standing driver
+    prev_dir = r"C:\Users\adith\.gemini\antigravity\brain\5f507e82-6982-47ab-b104-7a11ef51e78f\scratch\wave22_m5"
+    os.makedirs(prev_dir, exist_ok=True)
+    sc = bpy.context.scene
+    sc.render.engine = 'CYCLES'
+    sc.cycles.samples = 16
+    sc.render.resolution_x = 768
+    sc.render.resolution_y = 960
+    if sc.world is None:
+        sc.world = bpy.data.worlds.new("W")
+    sc.world.use_nodes = True
+    sc.world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.35, 0.42, 0.50, 1.0)
+    sc.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.85
+    ld = bpy.data.lights.new("Sun", type='SUN')
+    ld.energy = 3.2
+    sun = bpy.data.objects.new("Sun", ld)
+    sc.collection.objects.link(sun)
+    sun.rotation_euler = (math.radians(52), math.radians(-18), math.radians(32))
+    cd = bpy.data.cameras.new("Cam")
+    cd.lens = 50.0
+    cam = bpy.data.objects.new("Cam", cd)
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+
+    cam.location = (0.85, 2.75, 1.35)
+    cam.rotation_euler = (Vector((0.0, 0.0, 1.00)) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    sc.render.filepath = os.path.join(prev_dir, "blender_walker_front.png")
+    bpy.ops.render.render(write_still=True)
+
+    cam.location = (-0.85, -2.65, 1.45)
+    cam.rotation_euler = (Vector((0.0, 0.0, 1.05)) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    sc.render.filepath = os.path.join(prev_dir, "blender_walker_back.png")
+    bpy.ops.render.render(write_still=True)
+
 
 # ---------------------------------------------------------------------------
 # 6. EXPORT B: SKINNED IK-READY DRIVER_SEATED.GLB (FULL 67-BONE ARMATURE!)
@@ -1201,19 +1462,27 @@ def pose_driver_seated(arm):
         q_f, _ = aim_bone_local(arm, f'{side}Foot', M_lo, Vector((0.0, 0.55, 0.84)), Vector((0.0, -0.84, 0.55)))
         arm.pose.bones[f'{side}Foot'].rotation_quaternion = q_f
 
-    # Arms wrapping snugly around 9 & 3 o'clock steering wheel rim grips cleanly!
+    # Arms wrapping snugly around EXACT apex_gt_master.glb steering_leather rim center:
+    # 9-o'clock BL=(-0.4996, 0.3710, 0.7962), 3-o'clock BL=(-0.1925, 0.3706, 0.7952), rim_R=0.1535m, tube_r~0.017m.
+    # Hand->Middle1 MCP length is ~0.100m, so place wrist joint ~0.090m behind & slightly outside/below tube center!
+    # Shift wrist slightly outward (+1.6cm), back (-0.7cm) & lower (-1.4cm) so fingertips hug
+    # the outer steering_leather rim cleanly with ZERO overlap onto carbon spokes/buttons!
     arm_targets = [
-        ('Left', -1.0, Vector((-0.526, 0.312, 0.788)), Vector((-0.62, -0.25, -0.85))),
-        ('Right', 1.0, Vector((-0.168, 0.312, 0.786)), Vector((-0.07, -0.25, -0.85))),
+        ('Left',  -1.0, Vector((-0.552, 0.276, 0.764)), Vector((-0.70, -0.18, -0.60))),
+        ('Right',  1.0, Vector((-0.140, 0.276, 0.763)), Vector(( 0.01, -0.18, -0.60))),
     ]
     for side, sx, wrist_tgt, elbow_pole in arm_targets:
         M_sh = chain_mat(arm, f'{side}Shoulder', M_sp2, euler_xyz=(0.0, 0.0, 0.0))
         q_up, q_lo, M_lo = solve_two_bone_ik(arm, f'{side}Arm', f'{side}ForeArm', f'{side}Hand', M_sh, wrist_tgt, elbow_pole)
         arm.pose.bones[f'{side}Arm'].rotation_quaternion = q_up
         arm.pose.bones[f'{side}ForeArm'].rotation_quaternion = q_lo
-        q_h, _ = aim_bone_local(arm, f'{side}Hand', M_lo, Vector((-sx * 0.14, 0.90, 0.42)), Vector((-sx * 0.96, 0.0, 0.22)))
+        # Aim +Y (fingers) forward along wheel edge, +Z (PALM!) strictly INWARD toward steering hub (-sx * X)!
+        finger_dir = Vector((-sx * 0.16, 0.95, 0.25)).normalized()
+        palm_inward = Vector((-sx * 0.94, -0.22, -0.24)).normalized()
+        q_h, _ = aim_bone_local(arm, f'{side}Hand', M_lo, finger_dir, palm_inward)
         arm.pose.bones[f'{side}Hand'].rotation_quaternion = q_h
-        set_finger_curl(arm, side, {'Thumb': 0.85, 'Index': 1.15, 'Middle': 1.25, 'Ring': 1.25, 'Pinky': 1.15})
+        # Natural C-wrap hugging the 3.4cm rim cylinder cleanly!
+        set_finger_curl(arm, side, {'Thumb': 0.30, 'Index': 0.62, 'Middle': 0.68, 'Ring': 0.72, 'Pinky': 0.68})
 
 
 def build_driver_seated_glb():
@@ -1254,11 +1523,11 @@ def build_driver_seated_glb():
         p = arm.matrix_world @ pb.head
         print(f"    {bn:15s} rest_head_BL={[round(v,4) for v in p]}")
 
-    eye_l = bpy.data.objects.get('EyeLeft')
-    if eye_l:
-        el_pts = [eye_l.matrix_world @ v.co for v in eye_l.data.vertices]
-        c_el = sum(el_pts, Vector((0, 0, 0))) / len(el_pts)
-        print(f"    Seated EyeLeft BL={[round(v,4) for v in c_el]} -> Three.js={[round(c_el.x,4), round(c_el.z,4), round(-c_el.y,4)]}")
+    visor_obj = bpy.data.objects.get('Wolf3D_Visor')
+    if visor_obj:
+        vp = [visor_obj.matrix_world @ v.co for v in visor_obj.data.vertices]
+        cv = sum(vp, Vector((0, 0, 0))) / len(vp)
+        print(f"    Seated Visor BL={[round(v,4) for v in cv]} -> Three.js={[round(cv.x,4), round(cv.z,4), round(-cv.y,4)]}")
 
     bpy.ops.export_scene.gltf(
         filepath=OUT_DRIVER,
@@ -1272,6 +1541,47 @@ def build_driver_seated_glb():
         export_draco_mesh_compression_enable=False
     )
     print(f"Exported {OUT_DRIVER} cleanly!")
+
+    # Render fast Cycles close-up checks against real apex_gt_master.glb steering wheel!
+    prev_dir = r"C:\Users\adith\.gemini\antigravity\brain\5f507e82-6982-47ab-b104-7a11ef51e78f\scratch\wave22_m5"
+    os.makedirs(prev_dir, exist_ok=True)
+    existing = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=os.path.join(ROOT_DIR, "apex_gt_master.glb"))
+    for o in list(bpy.data.objects):
+        if o not in existing and not any(k in o.name.lower() for k in ("steer",)):
+            bpy.data.objects.remove(o, do_unlink=True)
+    sc = bpy.context.scene
+    sc.render.engine = 'CYCLES'
+    sc.cycles.samples = 16
+    sc.render.resolution_x = 960
+    sc.render.resolution_y = 640
+    if sc.world is None:
+        sc.world = bpy.data.worlds.new("W")
+    sc.world.use_nodes = True
+    sc.world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.38, 0.44, 0.52, 1.0)
+    sc.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.9
+    ld = bpy.data.lights.new("Sun", type='SUN')
+    ld.energy = 3.5
+    sun = bpy.data.objects.new("Sun", ld)
+    sc.collection.objects.link(sun)
+    sun.rotation_euler = (math.radians(52), math.radians(-18), math.radians(32))
+    cd = bpy.data.cameras.new("Cam")
+    cd.lens = 35.0
+    cam = bpy.data.objects.new("Cam", cd)
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+
+    # 1. Cockpit eye view of hands gripping actual steering_leather wheel
+    cam.location = (-0.346, -0.06, 0.98)
+    cam.rotation_euler = (Vector((-0.346, 0.36, 0.80)) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    sc.render.filepath = os.path.join(prev_dir, "blender_cockpit_hands.png")
+    bpy.ops.render.render(write_still=True)
+
+    # 2. Front-left 3/4 view of hands on wheel
+    cam.location = (-0.72, 0.06, 1.02)
+    cam.rotation_euler = (Vector((-0.38, 0.35, 0.79)) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    sc.render.filepath = os.path.join(prev_dir, "blender_hands_angle.png")
+    bpy.ops.render.render(write_still=True)
 
 
 if __name__ == "__main__":

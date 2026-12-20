@@ -26,7 +26,7 @@ import {
     SimBus
 } from './contracts.js';
 
-const HEAD_NODE_REGEX = /head|hair|eye|teeth|sunglasses/i;
+const HEAD_NODE_REGEX = /head|hair|eye|teeth|sunglasses|helmet|visor|balaclava/i;
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const LOCAL_Y_AXIS = new THREE.Vector3(0, 1, 0);
 
@@ -149,11 +149,12 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
     const swBaseQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.919862, 0, 0, 'XYZ'));
     const swShaftAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(swBaseQuat).normalize();
     const STEER_VISUAL_SCALE = typeof VEHICLE_SPECS.visualSteerScale === 'number' ? VEHICLE_SPECS.visualSteerScale : 1.65;
-    const RIM_RADIUS = 0.180;
-    const WRIST_BACK_OFFSET = -0.045; // Matches driver_seated.glb rest wrist pocket on back/outside of steering_leather (+0.022)
-    const WRIST_DROP_OFFSET = -0.030; // Aligns cupped Nomex palm & knuckles flush around 9/3 o'clock leather tube
-    const _restLocalL = new THREE.Vector3(-RIM_RADIUS, WRIST_BACK_OFFSET, WRIST_DROP_OFFSET);
-    const _restLocalR = new THREE.Vector3(RIM_RADIUS, WRIST_BACK_OFFSET, WRIST_DROP_OFFSET);
+    // Measured directly from apex_gt_master.glb steering_leather (rim center radius = 0.1535m)
+    const RIM_RADIUS = 0.1535;
+    const WRIST_BACK_OFFSET = -0.055;
+    const WRIST_DROP_OFFSET = -0.042;
+    const _restLocalL = new THREE.Vector3(-RIM_RADIUS - 0.025, WRIST_BACK_OFFSET, WRIST_DROP_OFFSET);
+    const _restLocalR = new THREE.Vector3(RIM_RADIUS + 0.025, WRIST_BACK_OFFSET, WRIST_DROP_OFFSET);
     const restHandDriverQuats = {};
     const _tmpVecA = new THREE.Vector3();
     const _tmpVecB = new THREE.Vector3();
@@ -304,29 +305,9 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
             }
         });
 
-        // Sculpted anatomical thumb & finger grip pose in driver_seated.glb:
-        // Pull thumbs down (-Y) & forward (-Z) onto the 9/3 inside rim thumb bolsters (instead of sticking vertically up),
-        // and curl proximal/intermediate finger joints snugly around the 3.4cm steering_leather tube cross-section.
-        for (const side of ['Left', 'Right']) {
-            const sx = side === 'Left' ? -1.0 : 1.0; // Left hand at -X, Right hand at +X
-            const t1 = fingerMap[`${side}HandThumb1`];
-            const t2 = fingerMap[`${side}HandThumb2`];
-            const t3 = fingerMap[`${side}HandThumb3`];
-            // (-sx * Y) swings thumb forward (-Z), (sx * Z) drops thumb downward (-Y) onto thumb bolster
-            applyDriverSpaceTilt(t1, 0.0, -sx * 0.48, sx * 0.88, 0.42);
-            applyDriverSpaceTilt(t2, 0.0, -sx * 0.25, sx * 0.96, 0.26);
-            applyDriverSpaceTilt(t3, 0.0, -sx * 0.15, sx * 0.98, 0.24);
-
-            for (const fName of ['Index', 'Middle', 'Ring', 'Pinky']) {
-                const f1 = fingerMap[`${side}Hand${fName}1`];
-                const f2 = fingerMap[`${side}Hand${fName}2`];
-                const f3 = fingerMap[`${side}Hand${fName}3`];
-                // Curl fingers downward/backward around rim tube: (sx * Z) curls Left (+X -> -Y) and Right (-X -> -Y)
-                applyDriverSpaceTilt(f1, 0.0, -sx * 0.22, sx * 0.97, 0.14);
-                applyDriverSpaceTilt(f2, 0.0, -sx * 0.15, sx * 0.98, 0.14);
-                applyDriverSpaceTilt(f3, 0.0, -sx * 0.10, sx * 0.99, 0.10);
-            }
-        }
+        // Finger & thumb grip curls are baked directly around the exact apex_gt_master.glb
+        // steering_leather rim tube in Blender (build_characters.py) — do NOT double-curl here!
+        void fingerMap;
 
         // Compute exact bone segment lengths from GLB rig
         if (bones.LeftForeArm) armLengths.L1 = Math.max(0.15, bones.LeftForeArm.position.length());
@@ -334,29 +315,22 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
         if (bones.RightForeArm) armLengths.R1 = Math.max(0.15, bones.RightForeArm.position.length());
         if (bones.RightHand) armLengths.R2 = Math.max(0.15, bones.RightHand.position.length());
 
-        // Compute exact rim-pocket wrist offsets from Blender-fitted rest wrists in steeringWheel local frame
+        // Compute EXACT rim-pocket wrist offsets directly from Blender-fitted driver_seated.glb
+        // (no stale hardcoded 0.172..0.188 clamps that tear hands off the 0.1535m rim!)
         seatedDriver.updateMatrixWorld(true);
         const invDriverQ = seatedDriver.getWorldQuaternion(_tmpQuatA).invert();
         if (bones.LeftHand) {
             bones.LeftHand.getWorldPosition(_tmpVecA);
             seatedDriver.worldToLocal(_tmpVecA);
             _tmpVecA.sub(swCenter).applyQuaternion(_swBaseInvQ);
-            _restLocalL.set(
-                clamp(_tmpVecA.x, -0.188, -0.172),
-                clamp(_tmpVecA.y, -0.052, -0.040),
-                clamp(_tmpVecA.z, -0.036, -0.022)
-            );
+            _restLocalL.copy(_tmpVecA);
             restHandDriverQuats.LeftHand = bones.LeftHand.getWorldQuaternion(new THREE.Quaternion()).premultiply(invDriverQ);
         }
         if (bones.RightHand) {
             bones.RightHand.getWorldPosition(_tmpVecB);
             seatedDriver.worldToLocal(_tmpVecB);
             _tmpVecB.sub(swCenter).applyQuaternion(_swBaseInvQ);
-            _restLocalR.set(
-                clamp(_tmpVecB.x, 0.172, 0.188),
-                clamp(_tmpVecB.y, -0.052, -0.040),
-                clamp(_tmpVecB.z, -0.036, -0.022)
-            );
+            _restLocalR.copy(_tmpVecB);
             restHandDriverQuats.RightHand = bones.RightHand.getWorldQuaternion(new THREE.Quaternion()).premultiply(invDriverQ);
         }
 
@@ -594,9 +568,9 @@ export function createCharacterSystem(scene, simBus = SimBus, shaderSystem = nul
         applyChassisDelta(bones.LeftShoulder, 0.0, -leftProtract, -0.05 * clamp(-wheelTurnFrac, 0.0, 1.0));
         applyChassisDelta(bones.RightShoulder, 0.0, rightProtract, 0.05 * clamp(wheelTurnFrac, 0.0, 1.0));
 
-        // Wide & low ergonomic elbow poles toward outer bolsters so central tachometer stays unobstructed even at full lock
-        _poleL.set(-0.78, 0.08, 0.06);
-        _poleR.set(0.08, 0.08, 0.06);
+        // Symmetric wide & low ergonomic elbow poles around driver centerline (X = -0.346)
+        _poleL.set(-0.75, 0.16, 0.04);
+        _poleR.set(0.06, 0.16, 0.04);
 
         // 3. Solve Analytical 2-Bone Arm IK for Left & Right Arms
         solveTwoBoneArmIK(
