@@ -1235,9 +1235,15 @@ def pose_walker_frame(arm, mode, phase):
             q_up, q_lo, M_lo = solve_two_bone_ik(arm, f'{side}Arm', f'{side}ForeArm', f'{side}Hand', M_sh, hand_tgt, pole)
             arm.pose.bones[f'{side}Arm'].rotation_quaternion = q_up
             arm.pose.bones[f'{side}ForeArm'].rotation_quaternion = q_lo
-            q_h, _ = aim_bone_local(arm, f'{side}Hand', M_lo, Vector((-sx * 0.15, 0.05, -1.0)), Vector((sx, 0, 0)))
+            q_h, _ = aim_bone_local(
+                arm,
+                f'{side}Hand',
+                M_lo,
+                Vector((-sx * 0.06, 0.10, -1.0)),
+                Vector((-sx * 0.96, -0.28, 0.0))
+            )
             arm.pose.bones[f'{side}Hand'].rotation_quaternion = q_h
-            set_finger_curl(arm, side, {'Thumb': 0.25, 'Index': 0.28, 'Middle': 0.34, 'Ring': 0.40, 'Pinky': 0.46})
+            set_finger_curl(arm, side, {'Thumb': 0.12, 'Index': 0.15, 'Middle': 0.19, 'Ring': 0.23, 'Pinky': 0.28})
 
         # Solid planted feet (Z_ankle = 0.126 -> footwear sole strictly at Z = 0.000!)
         for side, sx in (('Left', -1.0), ('Right', 1.0)):
@@ -1302,10 +1308,14 @@ def pose_walker_frame(arm, mode, phase):
             q_up, q_lo, M_lo = solve_two_bone_ik(arm, f'{side}Arm', f'{side}ForeArm', f'{side}Hand', M_sh, hand_tgt, pole)
             arm.pose.bones[f'{side}Arm'].rotation_quaternion = q_up
             arm.pose.bones[f'{side}ForeArm'].rotation_quaternion = q_lo
-            q_h, _ = aim_bone_local(arm, f'{side}Hand', M_lo, Vector((-sx * 0.15, 0.35 if is_run else 0.1, -1.0)), Vector((sx, 0, 0)))
+            hand_dir = Vector((-sx * 0.06, 0.26 + 0.20 * sa, -0.94)) if is_run else Vector((-sx * 0.06, 0.12 + 0.10 * sa, -1.0))
+            palm_in = Vector((-sx * 0.96, -0.10, -0.22)) if is_run else Vector((-sx * 0.94, -0.30, 0.0))
+            q_h, _ = aim_bone_local(arm, f'{side}Hand', M_lo, hand_dir, palm_in)
             arm.pose.bones[f'{side}Hand'].rotation_quaternion = q_h
-            curl = 0.65 if is_run else 0.35
-            set_finger_curl(arm, side, {'Thumb': curl * 0.7, 'Index': curl, 'Middle': curl, 'Ring': curl + 0.06, 'Pinky': curl + 0.1})
+            if is_run:
+                set_finger_curl(arm, side, {'Thumb': 0.30, 'Index': 0.54, 'Middle': 0.60, 'Ring': 0.64, 'Pinky': 0.68})
+            else:
+                set_finger_curl(arm, side, {'Thumb': 0.15, 'Index': 0.19, 'Middle': 0.24, 'Ring': 0.29, 'Pinky': 0.34})
 
 
 def bake_action_clip(arm, clip_name, n_frames, fps=30):
