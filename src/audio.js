@@ -13,7 +13,7 @@
  * - 4-voice StereoPanner spatial pool with Doppler shift for rival AI racers
  */
 
-import { VEHICLE_SPECS, SIM_EVENTS, SimBus } from './contracts.js';
+import { VEHICLE_SPECS, WEATHER_PRESETS, SIM_EVENTS, SimBus } from './contracts.js';
 
 const MASTER_VOLUME = 0.85;
 const MAX_RIVAL_VOICES = 4;
@@ -37,7 +37,8 @@ class V8SovereignProcessor extends AudioWorkletProcessor {
             { name: 'surfaceKind', defaultValue: 0.0, minValue: 0.0, maxValue: 3.0 },
             { name: 'cabinBlend', defaultValue: 0.0, minValue: 0.0, maxValue: 1.0 },
             { name: 'hoodBlend', defaultValue: 0.0, minValue: 0.0, maxValue: 1.0 },
-            { name: 'overrun', defaultValue: 0.0, minValue: 0.0, maxValue: 1.0 }
+            { name: 'overrun', defaultValue: 0.0, minValue: 0.0, maxValue: 1.0 },
+            { name: 'wetness', defaultValue: 0.0, minValue: 0.0, maxValue: 1.0 }
         ];
     }
 
@@ -69,6 +70,18 @@ class V8SovereignProcessor extends AudioWorkletProcessor {
         this.windLow = 0.0;
         this.windBand = 0.0;
 
+        // Wet asphalt tire water-spray wash + discrete raindrop patter SVFs
+        this.wetLowL = 0.0;
+        this.wetBandL = 0.0;
+        this.wetLowR = 0.0;
+        this.wetBandR = 0.0;
+        this.dropEnvL = 0.0;
+        this.dropEnvR = 0.0;
+        this.dropLowL = 0.0;
+        this.dropBandL = 0.0;
+        this.dropLowR = 0.0;
+        this.dropBandR = 0.0;
+
         // Envelopes & turbo boost state
         this.boostState = 0.0;
         this.flutterEnv = 0.0;
@@ -97,6 +110,7 @@ class V8SovereignProcessor extends AudioWorkletProcessor {
         const cabArr = parameters.cabinBlend;
         const hoodArr = parameters.hoodBlend;
         const ovrArr = parameters.overrun;
+        const wetArr = parameters.wetness;
 
         // Cross/flat-plane V8 firing intervals across 720-deg cycle
         const offsets = [0.0, 0.123, 0.250, 0.377, 0.500, 0.622, 0.750, 0.876];
@@ -114,6 +128,7 @@ class V8SovereignProcessor extends AudioWorkletProcessor {
             const cab = cabArr.length > 1 ? cabArr[i] : cabArr[0];
             const hood = hoodArr.length > 1 ? hoodArr[i] : hoodArr[0];
             const ovr = ovrArr.length > 1 ? ovrArr[i] : ovrArr[0];
+            const wet = wetArr ? (wetArr.length > 1 ? wetArr[i] : wetArr[0]) : 0.0;
 
             const rpmNorm = Math.max(0.0, Math.min(1.0, (rpm - 900.0) / 8000.0));
             const noise = this.nextNoise();
@@ -286,8 +301,62 @@ class V8SovereignProcessor extends AudioWorkletProcessor {
                 this.windLow *= 0.99;
             }
 
-            outL[i] = Math.tanh(engL + tireSound + kerbSound + surfHiss + windSound);
-            outR[i] = Math.tanh(engR + tireSound + kerbSound + surfHiss + windSound);
+            // 9. Wet Asphalt Tire Water-Spray Hiss & Discrete Windscreen/Body Droplet Patter
+            let wetL = 0.0;
+            let wetR = 0.0;
+            if (wet > 0.44) {
+                const rainAmt = Math.min(1.0, (wet - 0.44) / 0.56);
+                const noiseR = this.nextNoise();
+
+                // Speed-driven stereo wet-asphalt tire water-cutting wash (> 16 km/h)
+                if (spd > 16.0 && surf < 1.5) {
+                    const wsNorm = Math.min(1.0, (spd - 16.0) / 185.0);
+                    const wsGain = Math.pow(wsNorm, 1.15) * rainAmt * (1.0 - 0.36 * cab) * 0.24;
+                    const wsHz = 1550.0 + wsNorm * 1650.0;
+                    const wsF = Math.min(0.42, 2.0 * Math.sin(Math.PI * wsHz / sr));
+                    const wsQ = 1.0 / 1.25;
+                    const wHpL = noise - this.wetLowL - wsQ * this.wetBandL;
+                    this.wetBandL += wsF * wHpL;
+                    this.wetLowL += wsF * this.wetBandL;
+                    const wHpR = noiseR - this.wetLowR - wsQ * this.wetBandR;
+                    this.wetBandR += wsF * wHpR;
+                    this.wetLowR += wsF * this.wetBandR;
+                    wetL += this.wetBandL * wsGain;
+                    wetR += this.wetBandR * wsGain;
+                } else {
+                    this.wetBandL *= 0.99; this.wetLowL *= 0.99;
+                    this.wetBandR *= 0.99; this.wetLowR *= 0.99;
+                }
+
+                // Stochastic stereo raindrop micro-impacts on roof/glass/chassis (louder & resonant in cockpit!)
+                if (noise > 0.99905 - rainAmt * 0.00055) this.dropEnvL = 0.55 + Math.abs(noiseR) * 0.45;
+                if (noiseR > 0.99905 - rainAmt * 0.00055) this.dropEnvR = 0.55 + Math.abs(noise) * 0.45;
+                const dDecay = Math.exp(-1.0 / (sr * 0.0055));
+                const dGain = rainAmt * (0.14 + 0.16 * cab);
+                const dHz = cab > 0.5 ? 1650.0 : 2850.0;
+                const dF = Math.min(0.42, 2.0 * Math.sin(Math.PI * dHz / sr));
+                const dQ = 1.0 / 2.6;
+                if (this.dropEnvL > 0.002) {
+                    this.dropEnvL *= dDecay;
+                    const dHpL = noise * this.dropEnvL - this.dropLowL - dQ * this.dropBandL;
+                    this.dropBandL += dF * dHpL;
+                    this.dropLowL += dF * this.dropBandL;
+                    wetL += this.dropBandL * dGain;
+                }
+                if (this.dropEnvR > 0.002) {
+                    this.dropEnvR *= dDecay;
+                    const dHpR = noiseR * this.dropEnvR - this.dropLowR - dQ * this.dropBandR;
+                    this.dropBandR += dF * dHpR;
+                    this.dropLowR += dF * this.dropBandR;
+                    wetR += this.dropBandR * dGain;
+                }
+            } else {
+                this.wetBandL *= 0.99; this.wetLowL *= 0.99;
+                this.wetBandR *= 0.99; this.wetLowR *= 0.99;
+            }
+
+            outL[i] = Math.tanh(engL + tireSound + kerbSound + surfHiss + windSound + wetL);
+            outR[i] = Math.tanh(engR + tireSound + kerbSound + surfHiss + windSound + wetR);
         }
         return true;
     }
@@ -310,6 +379,28 @@ function buildNoiseBuffer(ctx) {
     const data = buffer.getChannelData(0);
     for (let i = 0; i < length; i++) {
         data[i] = Math.random() * 2.0 - 1.0;
+    }
+    return buffer;
+}
+
+function buildPinkNoiseBuffer(ctx, durationSec = 3.0) {
+    const sr = ctx.sampleRate;
+    const length = Math.max(sr, Math.round(sr * durationSec));
+    const buffer = ctx.createBuffer(2, length, sr);
+    for (let ch = 0; ch < 2; ch++) {
+        const out = buffer.getChannelData(ch);
+        let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+        for (let i = 0; i < length; i++) {
+            const white = Math.random() * 2.0 - 1.0;
+            b0 = 0.99886 * b0 + white * 0.0555179;
+            b1 = 0.99332 * b1 + white * 0.0750759;
+            b2 = 0.96900 * b2 + white * 0.1538520;
+            b3 = 0.86650 * b3 + white * 0.3104856;
+            b4 = 0.55000 * b4 + white * 0.5329522;
+            b5 = -0.7616 * b5 - white * 0.0168980;
+            out[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.055;
+            b6 = white * 0.115926;
+        }
     }
     return buffer;
 }
@@ -371,6 +462,10 @@ export function createAudioSystem(simBus = SimBus) {
     let masterGain = null;
     let noiseBuffer = null;
     let rivalWaveBuffer = null;
+    let rainBedSource = null;
+    let rainBedFilter = null;
+    let rainBedGain = null;
+    let thunderTimerId = null;
     let initPromise = null;
     let isMuted = Boolean(bus && bus.getState ? bus.getState().audioMuted : false);
 
@@ -454,6 +549,22 @@ export function createAudioSystem(simBus = SimBus) {
                 rivalWaveBuffer = buildRivalV8Wavetable(audioCtx);
                 buildRivalPool(audioCtx);
 
+                // Seamless stereo pink-noise storm downpour bed (filtered for cockpit vs exterior!)
+                const pinkBuf = buildPinkNoiseBuffer(audioCtx, 3.0);
+                rainBedSource = audioCtx.createBufferSource();
+                rainBedSource.buffer = pinkBuf;
+                rainBedSource.loop = true;
+                rainBedFilter = audioCtx.createBiquadFilter();
+                rainBedFilter.type = 'lowpass';
+                rainBedFilter.frequency.value = 3800;
+                rainBedFilter.Q.value = 0.9;
+                rainBedGain = audioCtx.createGain();
+                rainBedGain.gain.value = 0.0;
+                rainBedSource.connect(rainBedFilter);
+                rainBedFilter.connect(rainBedGain);
+                rainBedGain.connect(masterGain);
+                rainBedSource.start();
+
                 if (audioCtx.audioWorklet) {
                     const blob = new Blob([V8_WORKLET_CODE], { type: 'application/javascript' });
                     const blobUrl = URL.createObjectURL(blob);
@@ -527,6 +638,10 @@ export function createAudioSystem(simBus = SimBus) {
         prevThrottle = throttle;
 
         const surfaceKind = SURFACE_KIND_MAP[surfaceType] ?? 0;
+        const weatherKey = (simState && simState.weather) || 'day';
+        const weatherWetness = (WEATHER_PRESETS[weatherKey] && typeof WEATHER_PRESETS[weatherKey].wetness === 'number')
+            ? WEATHER_PRESETS[weatherKey].wetness
+            : 0.0;
         const t = audioCtx.currentTime;
         const params = workletNode.parameters;
 
@@ -538,6 +653,16 @@ export function createAudioSystem(simBus = SimBus) {
         params.get('cabinBlend').setTargetAtTime(cabinBlend, t, 0.06);
         params.get('hoodBlend').setTargetAtTime(hoodBlend, t, 0.06);
         params.get('overrun').setTargetAtTime(clamp(overrunIntensity, 0, 1), t, 0.03);
+        const wetParam = params.get('wetness');
+        if (wetParam) wetParam.setTargetAtTime(clamp(weatherWetness, 0, 1), t, 0.08);
+
+        if (rainBedGain && rainBedFilter) {
+            const rainAmt = weatherWetness > 0.44 ? clamp((weatherWetness - 0.44) / 0.56, 0, 1) : 0.0;
+            const targetGain = isMuted ? 0.0 : rainAmt * (cabinBlend > 0.5 ? 0.24 : 0.30);
+            const targetCutoff = cabinBlend > 0.5 ? 1150.0 : 4200.0;
+            rainBedGain.gain.setTargetAtTime(targetGain, t, 0.14);
+            rainBedFilter.frequency.setTargetAtTime(targetCutoff, t, 0.12);
+        }
     }
 
     function playBackfirePop() {
@@ -835,8 +960,55 @@ export function createAudioSystem(simBus = SimBus) {
         return isMuted;
     }
 
+    function playThunderRumble(intensity = 0.8) {
+        if (!canPlayOneShot()) return;
+        try {
+            const now = audioCtx.currentTime;
+            const dur = 4.2 + Math.random() * 2.8;
+            const src = audioCtx.createBufferSource();
+            src.buffer = noiseBuffer;
+            src.loop = true;
+
+            const flt = audioCtx.createBiquadFilter();
+            flt.type = 'lowpass';
+            flt.frequency.setValueAtTime(75, now);
+            flt.frequency.linearRampToValueAtTime(240 + Math.random() * 90, now + 0.85);
+            flt.frequency.exponentialRampToValueAtTime(42, now + dur);
+
+            const gn = audioCtx.createGain();
+            const peak = clamp(intensity, 0.3, 1.0) * 0.42;
+            gn.gain.setValueAtTime(0.001, now);
+            gn.gain.linearRampToValueAtTime(peak, now + 0.65);
+            gn.gain.exponentialRampToValueAtTime(peak * 0.45, now + 1.8);
+            gn.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+            const panner = typeof audioCtx.createStereoPanner === 'function' ? audioCtx.createStereoPanner() : null;
+            if (panner) panner.pan.value = (Math.random() - 0.5) * 0.9;
+
+            src.connect(flt);
+            if (panner) {
+                flt.connect(panner);
+                panner.connect(gn);
+            } else {
+                flt.connect(gn);
+            }
+            gn.connect(masterGain);
+            src.start(now);
+            src.stop(now + dur + 0.08);
+        } catch {}
+    }
+
     // Subscribe to SimBus physics/state events for cohesive acoustic feedback
     if (bus && typeof bus.on === 'function') {
+        bus.on('env:lightning', (payload) => {
+            if (thunderTimerId) clearTimeout(thunderTimerId);
+            const delayMs = 1100 + Math.random() * 1300; // realistic speed-of-sound lag after flash!
+            const inten = (payload && typeof payload.intensity === 'number') ? payload.intensity : 0.8;
+            thunderTimerId = setTimeout(() => {
+                thunderTimerId = null;
+                playThunderRumble(inten);
+            }, delayMs);
+        });
         bus.on(SIM_EVENTS.COLLISION, (payload) => {
             playCollisionImpact(payload && typeof payload.impulse === 'number' ? payload.impulse : 8.0);
         });
@@ -867,6 +1039,7 @@ export function createAudioSystem(simBus = SimBus) {
         playBlowOffValve,
         playCollisionImpact,
         playFootstep,
+        playThunderRumble,
         updateRivalSpatialAudio,
         toggleMute
     };
