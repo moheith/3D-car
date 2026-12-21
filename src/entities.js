@@ -447,7 +447,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         envMapIntensity: 1.45
     });
     const matMirrorRear = typeof hooks.createLiveMirrorMaterial === 'function'
-        ? (hooks.createLiveMirrorMaterial({ isExterior: false, cropRect: [0.22, 0.78, 0.22, 0.80] }) || fallbackMirrorMat)
+        ? (hooks.createLiveMirrorMaterial({ isExterior: false, cropRect: [0.16, 0.84, 0.30, 0.72] }) || fallbackMirrorMat)
         : fallbackMirrorMat;
     const matMirrorLeft = typeof hooks.createLiveMirrorMaterial === 'function'
         ? (hooks.createLiveMirrorMaterial({ isExterior: true, cropRect: [0.02, 0.44, 0.18, 0.80] }) || fallbackMirrorMat)
@@ -1064,7 +1064,8 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
 
         const targetNodes = [];
         carModel.traverse((node) => {
-            if (node.isMesh && (node.name === 'interior_light' || node.name === 'chrome') && node.geometry) {
+            // ONLY `chrome` holds the recessed mirror glass polygons (interior_light is the outer housing/bezel rim!)
+            if (node.isMesh && node.name === 'chrome' && node.geometry) {
                 targetNodes.push(node);
             }
         });
@@ -1107,26 +1108,24 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
 
                 let dest = null;
                 if (
-                    nz > 0.82 &&
-                    cx >= -0.142 && cx <= 0.116 &&
-                    cy >= 1.042 && cy <= 1.132 &&
-                    cz >= -0.326 && cz <= -0.264
+                    nz > 0.88 &&
+                    cx >= -0.130 && cx <= 0.116 &&
+                    cy >= 1.060 && cy <= 1.124 &&
+                    cz >= -0.305 && cz <= -0.266
                 ) {
                     dest = buckets.rear;
                 } else if (
-                    node.name === 'chrome' &&
                     nz > 0.42 &&
-                    cx >= -1.128 && cx <= -0.940 &&
-                    cy >= 0.808 && cy <= 0.916 &&
-                    cz >= -0.472 && cz <= -0.372
+                    cx >= -1.124 && cx <= -0.942 &&
+                    cy >= 0.802 && cy <= 0.920 &&
+                    cz >= -0.468 && cz <= -0.376
                 ) {
                     dest = buckets.left;
                 } else if (
-                    node.name === 'chrome' &&
                     nz > 0.42 &&
-                    cx >= 0.940 && cx <= 1.128 &&
-                    cy >= 0.808 && cy <= 0.916 &&
-                    cz >= -0.472 && cz <= -0.372
+                    cx >= 0.942 && cx <= 1.124 &&
+                    cy >= 0.802 && cy <= 0.920 &&
+                    cz >= -0.468 && cz <= -0.376
                 ) {
                     dest = buckets.right;
                 }
@@ -1181,10 +1180,10 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
                 const nx = bucket.norm[i];
                 const ny = bucket.norm[i + 1];
                 const nz = bucket.norm[i + 2];
-                // 0.6mm micro-offset along surface normal toward driver to guarantee zero Z-fighting
-                shiftedPos[i] = x + nx * 0.0006;
-                shiftedPos[i + 1] = y + ny * 0.0006;
-                shiftedPos[i + 2] = z + nz * 0.0006;
+                // 0.25mm micro-offset along surface normal (keeps glass strictly recessed INSIDE bezel with 0 Z-fighting!)
+                shiftedPos[i] = x + nx * 0.00025;
+                shiftedPos[i + 1] = y + ny * 0.00025;
+                shiftedPos[i + 2] = z + nz * 0.00025;
                 uvs[ui] = clamp((x - minX) / spanX, 0.0, 1.0);
                 uvs[ui + 1] = clamp((y - minY) / spanY, 0.0, 1.0);
             }

@@ -225,18 +225,20 @@ export async function init() {
             }
             return;
         }
-        const targetW = mode === 'ultra' ? 1024 : 512;
-        const targetH = mode === 'ultra' ? 384 : 192;
+        const targetW = mode === 'ultra' ? 1536 : 1024;
+        const targetH = mode === 'ultra' ? 512 : 384;
         const key = `${targetW}x${targetH}`;
         if (!mirrorRenderTarget || mirrorTargetKey !== key) {
             if (mirrorRenderTarget) mirrorRenderTarget.dispose();
+            const isWebGL2 = Boolean(renderer && renderer.capabilities && renderer.capabilities.isWebGL2);
             mirrorRenderTarget = new THREE.WebGLRenderTarget(targetW, targetH, {
                 type: THREE.HalfFloatType,
                 minFilter: THREE.LinearFilter,
                 magFilter: THREE.LinearFilter,
                 depthBuffer: true,
                 stencilBuffer: false,
-                generateMipmaps: false
+                generateMipmaps: false,
+                samples: isWebGL2 ? 4 : 0
             });
             mirrorRenderTarget.texture.name = 'apexLiveMirrorRT';
             mirrorTargetKey = key;

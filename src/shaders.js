@@ -1112,7 +1112,7 @@ export function createShaderSystem(simBus = SimBus) {
 
                     vec2 centered = vUv * 2.0 - 1.0;
                     float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-                    float bevelMask = smoothstep(0.0, 0.055, edgeDist);
+                    float bevelMask = smoothstep(0.0, 0.026, edgeDist);
 
                     vec2 mirUv = vUv;
                     if (uIsExterior > 0.5) {
