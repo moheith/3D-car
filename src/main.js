@@ -105,6 +105,24 @@ export async function init() {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     const webglAdapterLabel = logWebGLAdapter(renderer);
+    const isDiscreteAdapter = /nvidia|geforce|\brtx\b|\bgtx\b|quadro|radeon\s*rx|arc\s*a\d/i.test(webglAdapterLabel);
+    const isIntegratedAdapter = /intel.*(uhd|hd graphics|iris)|radeon\(tm\)\s*graphics|vega\s*\d|amd radeon graphics|apple m\d/i.test(webglAdapterLabel);
+    let localGpuLauncherAvailable = false;
+
+    // Probe local PLAY_GAME.bat / run_game.py launcher so Settings can switch hardware iGPU <-> dGPU live!
+    if (typeof window !== 'undefined' && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || '')) {
+        fetch('/__apex_gpu_status', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+                if (data && data.localLauncher && data.chromiumAvailable) {
+                    localGpuLauncherAvailable = true;
+                    if (hud && typeof hud.syncSettingsUI === 'function') {
+                        hud.syncSettingsUI(activeSettings, getHardwareSnapshot());
+                    }
+                }
+            })
+            .catch(() => {});
+    }
 
     let activeGraphicsMode = 'auto';
     let activeGraphicsTier = 'high';
@@ -579,9 +597,15 @@ export async function init() {
     }
 
     function getHardwareSnapshot() {
+        const gpuMismatch = (activeGpuPreference === 'low-power' && isDiscreteAdapter)
+            || (activeGpuPreference === 'high-performance' && isIntegratedAdapter && !isDiscreteAdapter);
         return {
             gpuLabel: webglAdapterLabel,
             gpuPreference: activeGpuPreference,
+            gpuMismatch,
+            isDiscreteAdapter,
+            isIntegratedAdapter,
+            localGpuLauncher: localGpuLauncherAvailable,
             cores: (typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number') ? navigator.hardwareConcurrency : 0,
             memoryGb: (typeof navigator !== 'undefined' && typeof navigator.deviceMemory === 'number') ? navigator.deviceMemory : 0,
             calls: lastSceneCalls || renderer.info.render.calls,
@@ -700,6 +724,32 @@ export async function init() {
         const cleanPref = pref === 'low-power' ? 'low-power' : 'high-performance';
         const toSave = { ...activeSettings, gpuPreference: cleanPref };
         persistSettings(toSave);
+
+        const qMode = activeSettings && activeSettings.mode ? encodeURIComponent(activeSettings.mode) : '';
+        if (localGpuLauncherAvailable) {
+            const targetName = cleanPref === 'low-power' ? 'INTEGRATED GPU (iGPU)' : 'DISCRETE GPU (dGPU)';
+            hud?.showBanner(`LAUNCHING DEDICATED ${targetName} WINDOW...`, '#38bdf8', 3.0);
+            fetch(`/__apex_relaunch_gpu?pref=${encodeURIComponent(cleanPref)}&quality=${qMode}`, { method: 'POST' })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((data) => {
+                    if (data && data.ok) {
+                        setTimeout(() => {
+                            try { window.close(); } catch {}
+                        }, 650);
+                        return;
+                    }
+                    const url = new URL(window.location.href);
+                    url.searchParams.set('gpu', cleanPref);
+                    window.location.href = url.toString();
+                })
+                .catch(() => {
+                    const url = new URL(window.location.href);
+                    url.searchParams.set('gpu', cleanPref);
+                    window.location.href = url.toString();
+                });
+            return;
+        }
+
         try {
             const url = new URL(window.location.href);
             url.searchParams.set('gpu', cleanPref);

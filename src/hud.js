@@ -1065,7 +1065,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         gpuGrp.append(gpuHighBtn, gpuLowBtn);
 
         const gpuApplyRow = el('div', { className: 'apex-gpu-apply-row' });
-        const gpuNote = el('div', { className: 'apex-gpu-note' }, 'Switching WebGL GPU requires a quick reload. On Windows 11 laptops, OS Graphics Settings (Display → Graphics) can override browser choice.');
+        const gpuNote = el('div', { className: 'apex-gpu-note', id: 'apex-gpu-note' }, 'Switching WebGL GPU requires a quick reload. On Windows 11 laptops, Chromium locks one GPU per profile — use PLAY_GAME.bat for 1-click live iGPU/dGPU switching.');
         const gpuApplyBtn = el('button', { type: 'button', className: 'apex-btn-apply-gpu', id: 'apex-gpu-apply-btn' }, 'RELOAD WITH GPU');
         gpuApplyBtn.addEventListener('click', () => {
             if (typeof cb.onApplyGpuPreference === 'function') {
@@ -1130,6 +1130,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         els.gpuHighBtn = gpuHighBtn;
         els.gpuLowBtn = gpuLowBtn;
         els.gpuApplyBtn = gpuApplyBtn;
+        els.gpuNote = gpuNote;
         els.gpuPrefVal = gpuPrefVal;
         els.updateGpuButtons = updateGpuButtons;
         els.hwGpuChip = hwGpuChip;
@@ -1307,6 +1308,27 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             if (els.hwGpuChip && hwInfo.gpuLabel) {
                 const badge = formatGpuBadge(hwInfo.gpuLabel);
                 setCachedText(els.hwGpuChip, 'hwGpu', `GPU: ${badge.text}`);
+            }
+            if (els.gpuNote && els.gpuApplyBtn) {
+                const badge = formatGpuBadge(hwInfo.gpuLabel || '');
+                if (hwInfo.localGpuLauncher) {
+                    els.gpuApplyBtn.textContent = pendingGpuPref === 'low-power' ? 'LAUNCH iGPU WINDOW' : 'LAUNCH dGPU WINDOW';
+                    if (hwInfo.gpuMismatch) {
+                        const wanted = hwInfo.gpuPreference === 'low-power' ? 'iGPU' : 'dGPU';
+                        els.gpuNote.style.color = '#fbbf24';
+                        els.gpuNote.textContent = `Requested ${wanted}, currently on ${badge.text}. Click LAUNCH to open a dedicated ${wanted} Chrome process (Windows locks each Chrome window to its startup GPU).`;
+                    } else {
+                        els.gpuNote.style.color = '#94a3b8';
+                        els.gpuNote.textContent = `Local GPU launcher active (${badge.text}). Clicking Launch opens a dedicated Chrome window pinned directly to your chosen GPU.`;
+                    }
+                } else if (hwInfo.gpuMismatch) {
+                    const wanted = hwInfo.gpuPreference === 'low-power' ? 'iGPU (Power Saving)' : 'dGPU (High Performance)';
+                    els.gpuNote.style.color = '#fbbf24';
+                    els.gpuNote.textContent = `Browser kept ${badge.text} active despite requesting ${wanted}: Chromium on Windows ignores per-tab WebGL powerPreference. Run PLAY_GAME.bat for live iGPU/dGPU switching, or set Chrome under Windows Display → Graphics.`;
+                } else {
+                    els.gpuNote.style.color = '#94a3b8';
+                    els.gpuNote.textContent = `Active adapter: ${badge.text}. Switching WebGL GPU requires a quick reload (on Windows Chrome, PLAY_GAME.bat enables live hardware iGPU/dGPU relaunch).`;
+                }
             }
             if (els.hwCpuChip) {
                 const cores = finiteOr(hwInfo.cores, 0);
