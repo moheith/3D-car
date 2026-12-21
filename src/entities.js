@@ -989,44 +989,140 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         }
         cockpitClusterGroup = new THREE.Group();
         cockpitClusterGroup.name = 'cockpitClusterGroup';
-        // Seated squarely in the unoccluded upper steering-wheel sightline aperture
-        // (eye=[-0.346, 1.045, 0.068] looking through wheel rim y=[0.855..0.935] at z=-0.346)
-        cockpitClusterGroup.position.set(-0.346, 0.856, -0.458);
-        cockpitClusterGroup.rotation.x = -0.22;
+        // Seated cleanly inside the sculpted Ferrari 458 leather dashboard binnacle cavity
+        // (fills full trapezoidal-arched aperture between left/right air vents, zero boxy corners!)
+        cockpitClusterGroup.position.set(-0.346, 0.854, -0.464);
+        cockpitClusterGroup.rotation.x = -0.21;
 
-        const bezelMat = new THREE.MeshStandardMaterial({
-            name: 'ApexClusterBezel',
-            color: 0x0b0e13,
-            roughness: 0.86,
-            metalness: 0.08
-        });
-        const bezelMesh = new THREE.Mesh(new THREE.BoxGeometry(0.296, 0.120, 0.008), bezelMat);
-        bezelMesh.name = 'cockpitClusterBezel';
-        bezelMesh.position.set(0, 0, -0.005);
-        cockpitClusterGroup.add(bezelMesh);
+        const cowlW = 0.368;
+        const cowlH = 0.146;
 
-        // Tight recessed binnacle seal hugging the top edge (eliminates dead empty black void above cluster)
-        const archShape = new THREE.Shape();
-        archShape.moveTo(-0.156, -0.064);
-        archShape.lineTo(0.156, -0.064);
-        archShape.lineTo(0.156, 0.056);
-        archShape.quadraticCurveTo(0.0, 0.082, -0.156, 0.056);
-        archShape.closePath();
-        const archGeo = new THREE.ExtrudeGeometry(archShape, {
-            depth: 0.014,
-            bevelEnabled: false,
-            curveSegments: 20
+        // 1. Sculpted Curved Ferrari 458 Binnacle Backplate & Contoured Cowl Seal (matches exact arched hood!)
+        const binnacleShape = new THREE.Shape();
+        binnacleShape.moveTo(-0.184, -0.072);
+        binnacleShape.lineTo(0.184, -0.072);
+        binnacleShape.quadraticCurveTo(0.192, -0.012, 0.168, 0.046);
+        binnacleShape.quadraticCurveTo(0.088, 0.078, 0.0, 0.082);
+        binnacleShape.quadraticCurveTo(-0.088, 0.078, -0.168, 0.046);
+        binnacleShape.quadraticCurveTo(-0.192, -0.012, -0.184, -0.072);
+        binnacleShape.closePath();
+
+        const binnacleBackMat = new THREE.MeshStandardMaterial({
+            name: 'ApexClusterBinnacleHousing',
+            color: 0x0d1015,
+            roughness: 0.78,
+            metalness: 0.14
         });
-        const archMask = new THREE.Mesh(archGeo, bezelMat);
-        archMask.name = 'cockpitClusterArchMask';
-        archMask.position.set(0, 0, -0.017);
-        cockpitClusterGroup.add(archMask);
+        const binnacleBackGeo = new THREE.ExtrudeGeometry(binnacleShape, {
+            depth: 0.022,
+            bevelEnabled: true,
+            bevelThickness: 0.004,
+            bevelSize: 0.004,
+            bevelSegments: 3,
+            curveSegments: 32
+        });
+        const binnacleHousing = new THREE.Mesh(binnacleBackGeo, binnacleBackMat);
+        binnacleHousing.name = 'cockpitClusterBinnacle';
+        // Front bevel terminates cleanly at z = -0.002m (3.5mm BEHIND cockpitClusterMesh at z = +0.0015m!)
+        binnacleHousing.position.set(0, 0, -0.028);
+        cockpitClusterGroup.add(binnacleHousing);
+
+        // 2. Shaped Curved Cluster Display Surface (exact same sculpted binnacle silhouette with planar UV!)
+        const faceGeo = new THREE.ShapeGeometry(binnacleShape, 36);
+        const fPos = faceGeo.getAttribute('position');
+        const fUv = new Float32Array(fPos.count * 2);
+        for (let i = 0; i < fPos.count; i++) {
+            const fx = fPos.getX(i);
+            const fy = fPos.getY(i);
+            // Map x in [-0.184..0.184] -> u [0..1], y in [-0.072..0.082] -> v [0..1]
+            fUv[i * 2] = clamp((fx + cowlW * 0.5) / cowlW, 0.0, 1.0);
+            fUv[i * 2 + 1] = clamp((fy + 0.072) / 0.154, 0.0, 1.0);
+        }
+        faceGeo.setAttribute('uv', new THREE.BufferAttribute(fUv, 2));
 
         gpuClusterDisplay = createGpuClusterDisplay();
-        cockpitClusterMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.286, 0.112), gpuClusterDisplay.material);
+        cockpitClusterMesh = new THREE.Mesh(faceGeo, gpuClusterDisplay.material);
         cockpitClusterMesh.name = 'cockpitClusterMesh';
-        cockpitClusterMesh.position.set(0, 0, 0.001);
+        cockpitClusterMesh.position.set(0, 0, 0.0015);
         cockpitClusterGroup.add(cockpitClusterMesh);
+
+        // 3. Real Physical 3D Brushed-Aluminum Ferrari 458 Central Tachometer Bezel Ring + Inner Recessed Barrel!
+        // Matches shader pixel (512, 221) on 1024x512 -> u=0.500, v=1-221/512=0.56836 -> fy = -0.072 + 0.56836*0.154 = +0.0155m
+        // Matches shader r=174px on 512px height -> 174/512 * 0.154m = 0.0523m!
+        const tachCenterY = 0.0155;
+        const tachRadius = 0.0526;
+        const brushedAlumMat = new THREE.MeshStandardMaterial({
+            name: 'ApexTachAluminumBezel',
+            color: 0xb6bec8,
+            metalness: 0.85,
+            roughness: 0.32,
+            envMapIntensity: 0.88
+        });
+        const darkBezelInnerMat = new THREE.MeshStandardMaterial({
+            name: 'ApexTachInnerHood',
+            color: 0x111419,
+            metalness: 0.35,
+            roughness: 0.55
+        });
+
+        // Sculpted satin-machined aluminum outer bezel ring catching natural cockpit light without bloom blowout
+        const tachRing = new THREE.Mesh(
+            new THREE.TorusGeometry(tachRadius, 0.0028, 16, 56),
+            brushedAlumMat
+        );
+        tachRing.name = 'cockpitTachAluminumRing';
+        tachRing.position.set(0, tachCenterY, 0.0040);
+        cockpitClusterGroup.add(tachRing);
+
+        // Recessed matte-black chamfered barrel wall around the central yellow analog dial
+        const tachBarrel = new THREE.Mesh(
+            new THREE.CylinderGeometry(tachRadius - 0.0016, tachRadius - 0.0020, 0.0060, 48, 1, true),
+            darkBezelInnerMat
+        );
+        tachBarrel.name = 'cockpitTachRecessBarrel';
+        tachBarrel.rotation.x = Math.PI * 0.5;
+        tachBarrel.position.set(0, tachCenterY, 0.0032);
+        cockpitClusterGroup.add(tachBarrel);
+
+        // Subtle dark-anodized trim collar tucked flush along upper curved cowl rim
+        const upperTrimMat = new THREE.MeshStandardMaterial({
+            name: 'ApexCowlAnodizedTrim',
+            color: 0x3b4048,
+            metalness: 0.65,
+            roughness: 0.44
+        });
+        const rimPts = [];
+        for (let i = 0; i <= 28; i++) {
+            const t = i / 28;
+            const x = -0.156 + t * 0.312;
+            const y = 0.045 + (1.0 - Math.pow((t - 0.5) * 2.0, 2.0)) * 0.034;
+            rimPts.push(new THREE.Vector3(x, y, 0.0020));
+        }
+        const rimCurve = new THREE.CatmullRomCurve3(rimPts);
+        const upperTrim = new THREE.Mesh(
+            new THREE.TubeGeometry(rimCurve, 32, 0.0012, 8, false),
+            upperTrimMat
+        );
+        upperTrim.name = 'cockpitCowlUpperTrim';
+        cockpitClusterGroup.add(upperTrim);
+
+        // 4. Anti-Glare Recessed Instrument Cover Glass (subtle optical sheen preserving crisp dial contrast)
+        const coverGlassMat = new THREE.MeshPhysicalMaterial({
+            name: 'ApexClusterAntiGlareGlass',
+            color: 0x0b111a,
+            roughness: 0.10,
+            metalness: 0.0,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.08,
+            transparent: true,
+            opacity: 0.032,
+            depthWrite: false,
+            envMapIntensity: 0.42
+        });
+        const coverGlass = new THREE.Mesh(faceGeo, coverGlassMat);
+        coverGlass.name = 'cockpitClusterCoverGlass';
+        coverGlass.position.set(0, 0, 0.0062);
+        cockpitClusterGroup.add(coverGlass);
 
         carChassis.add(cockpitClusterGroup);
         gpuClusterDisplay.update(null, false, {}, bus.getState ? bus.getState() : {}, tireTempC);
