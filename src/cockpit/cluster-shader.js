@@ -1,15 +1,13 @@
 /**
  * @file src/cockpit/cluster-shader.js
- * @description Zero-Upload, 100% GPU-Rendered Ferrari Triple-TFT Cockpit Instrument Cluster.
+ * @description Zero-Upload, 100% GPU-Rendered Essential-Only Ferrari Cockpit Instrument Cluster.
  *
- * Eliminates the WebGL2 Canvas2D `texImage2D` CPU-GPU sync stall (`84-97 ms` p95 spikes in GOD
- * 1st-person driving) by uploading two immutable textures ONCE at startup:
- *   1. Static 1024x512 carbon backdrop, tachometer dial, 46 ticks, digits 0..9, and static labels.
- *   2. Static 512x256 high-DPI Segoe UI glyph & status-word coverage atlas.
+ * Designed specifically for the unoccluded upper steering-wheel aperture:
+ *   - Center: Iconic Ferrari circular tachometer arc + redline + tapered needle + BIG Gear & Speed (KM/H)
+ *   - Left Essential Pod: Manettino Drive Mode + Turbo Boost (BAR) + TC / ABS pills
+ *   - Right Essential Pod: Lap / Sector + Live Lap Time + Best Lap Time
  *
- * Every frame updates only lightweight float/vec4 uniforms (`0` bytes uploaded to VRAM),
- * rendering the anti-aliased rotating crimson needle, glowing RPM sweep arc, progress bars,
- * assist pills, tire thermals, and tabular telemetry digits at full native refresh rate (60-120 Hz).
+ * Uploads two immutable textures ONCE at startup (`0` bytes/frame CPU->GPU stall).
  */
 
 import * as THREE from '../../lib/three.module.min.js';
@@ -42,71 +40,80 @@ function buildStaticClusterTexture() {
     const ctx = cvs.getContext ? cvs.getContext('2d') : null;
     if (!ctx || typeof ctx.save !== 'function' || typeof ctx.arc !== 'function') return null;
 
-    // 1. Deep Carbon Backdrop
+    // 1. Clean Matte Obsidian Carbon Backdrop
     const bgGrad = ctx.createLinearGradient(0, 0, 0, CLUSTER_H);
     bgGrad.addColorStop(0.0, '#070a10');
-    bgGrad.addColorStop(0.5, '#040609');
+    bgGrad.addColorStop(0.55, '#04060a');
     bgGrad.addColorStop(1.0, '#090d14');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, CLUSTER_W, CLUSTER_H);
 
-    // Outer metallic hairline panel cards (Left & Right TFTs)
+    // Subtle brushed carbon hairline accent line across top
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.16)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(100, 18);
+    ctx.lineTo(924, 18);
+    ctx.stroke();
+
+    // Essential Left & Right TFT Cards (tucked inside curved wheel rim arch so 0% of corners clip!)
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
     ctx.lineWidth = 2;
-    drawRoundedRect(ctx, 18, 22, 294, CLUSTER_H - 44, 16);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
+    drawRoundedRect(ctx, 118, 102, 214, 294, 15);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.60)';
     ctx.fill();
     ctx.stroke();
 
-    drawRoundedRect(ctx, 712, 22, 294, CLUSTER_H - 44, 16);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
+    drawRoundedRect(ctx, 692, 102, 214, 294, 15);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.60)';
     ctx.fill();
     ctx.stroke();
 
-    // 2. Center Analog+Digital Ferrari Tachometer Face (perspective aspect-compensated true circle)
+    // 2. Center Ferrari Tachometer Face (positioned high in aperture so Gear & Speed are 100% above airbag hub!)
     const cx = 512;
-    const cy = 260;
-    const dialR = 204;
-    const dialScaleX = 0.748;
-    const startAng = Math.PI * 0.75;
-    const sweepAng = Math.PI * 1.50;
+    const cy = 228;
+    const dialR = 192;
+    const dialScaleX = 0.784; // compensates 2.55:1 physical screen aspect ratio -> true circle
+    const startAng = Math.PI * 0.78;
+    const sweepAng = Math.PI * 1.44;
     const maxRpm = 9000;
 
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(dialScaleX, 1.0);
 
-    const dialGrad = ctx.createRadialGradient(0, -20, 40, 0, 0, dialR);
-    dialGrad.addColorStop(0.0, '#141108');
-    dialGrad.addColorStop(0.76, '#080a0f');
+    const dialGrad = ctx.createRadialGradient(0, -18, 28, 0, 0, dialR);
+    dialGrad.addColorStop(0.0, '#13100a');
+    dialGrad.addColorStop(0.76, '#07090e');
     dialGrad.addColorStop(1.0, '#1e293b');
     ctx.fillStyle = dialGrad;
     ctx.beginPath();
     ctx.arc(0, 0, dialR, 0, Math.PI * 2);
     ctx.fill();
 
+    // Outer Ferrari Giallo Modena accent ring
     ctx.strokeStyle = '#facc15';
-    ctx.lineWidth = 5;
+    ctx.lineWidth = 4.5;
     ctx.beginPath();
     ctx.arc(0, 0, dialR - 3, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Redline arc (7.8k..9.0k)
+    // Redline zone arc (7.8k..9.0k)
     ctx.strokeStyle = '#dc2626';
-    ctx.lineWidth = 12;
+    ctx.lineWidth = 11;
     ctx.beginPath();
     ctx.arc(0, 0, dialR - 12, startAng + sweepAng * (7800 / maxRpm), startAng + sweepAng);
     ctx.stroke();
 
-    // 46 tick marks & digits 0..9
+    // 46 tick marks & major digits 0..9
     for (let t = 0; t <= 45; t++) {
         const frac = t / 45;
         const ang = startAng + sweepAng * frac;
         const isMajor = (t % 5 === 0);
-        const rOut = dialR - 14;
-        const rIn = isMajor ? (dialR - 36) : (dialR - 25);
+        const rOut = dialR - 13;
+        const rIn = isMajor ? (dialR - 33) : (dialR - 23);
         ctx.strokeStyle = frac >= (7800 / maxRpm) ? '#ef4444' : (isMajor ? '#f8fafc' : '#94a3b8');
-        ctx.lineWidth = isMajor ? 4 : 2;
+        ctx.lineWidth = isMajor ? 3.8 : 1.8;
         ctx.beginPath();
         ctx.moveTo(Math.cos(ang) * rIn, Math.sin(ang) * rIn);
         ctx.lineTo(Math.cos(ang) * rOut, Math.sin(ang) * rOut);
@@ -114,12 +121,12 @@ function buildStaticClusterTexture() {
 
         if (isMajor) {
             const digit = t / 5;
-            const rText = dialR - 58;
+            const rText = dialR - 52;
             ctx.save();
             ctx.translate(Math.cos(ang) * rText, Math.sin(ang) * rText);
             ctx.scale(1.0 / dialScaleX, 1.0);
             ctx.fillStyle = digit >= 8 ? '#ef4444' : '#f8fafc';
-            ctx.font = 'bold 26px "Segoe UI", Arial, sans-serif';
+            ctx.font = '800 25px "Segoe UI", Arial, sans-serif';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(String(digit), 0, 0);
@@ -128,149 +135,92 @@ function buildStaticClusterTexture() {
     }
     ctx.restore();
 
+    // Dark recessed center telemetry pill so Gear & Speed read with zero clutter
+    drawRoundedRect(ctx, cx - 72, cy - 84, 144, 178, 20);
+    ctx.fillStyle = 'rgba(4, 6, 11, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '600 13px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('x1000 RPM', cx, cy - 68);
-
-    ctx.textAlign = 'right';
     ctx.font = '700 13px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('KM/H  •', cx + 4, cy + 106);
-
-    // 3. Static Left TFT Labels & Wells
-    // Manettino static pill base + label (border & mode word drawn dynamically on GPU)
-    drawRoundedRect(ctx, 36, 42, 258, 44, 10);
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
-    ctx.fill();
+    ctx.fillText('GEAR', cx, cy - 70);
 
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = '700 15px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('MANETTINO', 278, 65);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '700 14px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('KM/H •', cx + 4, cy + 78);
+
+    // 3. Left Essential Pod: Mode + Turbo Boost + TC / ABS
+    drawRoundedRect(ctx, 130, 118, 190, 52, 11);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+    ctx.fill();
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '700 12px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('MODE', 310, 144);
 
     ctx.textAlign = 'left';
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 16px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('TURBO BOOST', 38, 118);
+    ctx.font = '700 15px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('BOOST', 132, 202);
     ctx.textAlign = 'right';
     ctx.fillStyle = '#38bdf8';
-    ctx.font = '800 22px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('BAR', 292, 118);
-    drawRoundedRect(ctx, 38, 136, 254, 16, 6);
+    ctx.font = '800 17px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('BAR', 318, 202);
+
+    drawRoundedRect(ctx, 132, 228, 186, 18, 6);
     ctx.fillStyle = '#0f172a';
     ctx.fill();
 
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 16px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('OIL TEMP', 38, 184);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '800 21px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('°C', 292, 184);
-    drawRoundedRect(ctx, 38, 202, 254, 12, 5);
-    ctx.fillStyle = '#0f172a';
-    ctx.fill();
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 16px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('H2O TEMP', 38, 244);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '800 21px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('°C', 292, 244);
-    drawRoundedRect(ctx, 38, 262, 254, 12, 5);
-    ctx.fillStyle = '#0f172a';
-    ctx.fill();
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#22c55e';
-    ctx.font = '700 15px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('THR', 38, 308);
-    ctx.fillText('%', 114, 308);
-
-    ctx.fillStyle = '#ef4444';
-    ctx.fillText('BRK', 202, 308);
-    ctx.textAlign = 'right';
-    ctx.fillText('%', 292, 308);
-
-    drawRoundedRect(ctx, 38, 326, 122, 16, 5);
-    ctx.fillStyle = '#0f172a';
-    ctx.fill();
-    drawRoundedRect(ctx, 170, 326, 122, 16, 5);
-    ctx.fillStyle = '#0f172a';
-    ctx.fill();
-
-    // Assist pill titles (borders, tint & live status words drawn dynamically on GPU)
-    const assistNames = ['TC', 'ABS', 'ESC'];
-    for (let i = 0; i < 3; i++) {
-        const bx = 38 + i * 87;
-        drawRoundedRect(ctx, bx, 376, 80, 68, 10);
-        ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+    // Essential TC & ABS Pills
+    const assistNames = ['TC', 'ABS'];
+    for (let i = 0; i < 2; i++) {
+        const bx = 132 + i * 96;
+        drawRoundedRect(ctx, bx, 268, 90, 108, 11);
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
         ctx.fill();
         ctx.textAlign = 'center';
         ctx.fillStyle = '#94a3b8';
-        ctx.font = '700 15px "Segoe UI", Arial, sans-serif';
-        ctx.fillText(assistNames[i], bx + 40, 398);
+        ctx.font = '800 16px "Segoe UI", Arial, sans-serif';
+        ctx.fillText(assistNames[i], bx + 45, 296);
     }
 
-    // 4. Static Right TFT Header, Tire Cards, Mini Chassis Silhouette & Lap Box
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '800 18px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('TIRE MON', 732, 56);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = '800 18px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('14.1 V', 988, 56);
-
-    drawRoundedRect(ctx, 836, 98, 44, 120, 12);
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+    // 4. Right Essential Pod: Lap/Sector + Current Lap + Best Lap
+    drawRoundedRect(ctx, 704, 118, 190, 52, 11);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    const tireStatic = [
-        { label: 'FL', x: 734, y: 88 },
-        { label: 'FR', x: 894, y: 88 },
-        { label: 'RL', x: 734, y: 164 },
-        { label: 'RR', x: 894, y: 164 }
-    ];
-    for (const tb of tireStatic) {
-        drawRoundedRect(ctx, tb.x, tb.y, 92, 62, 8);
-        ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
-        ctx.fill();
-        ctx.textAlign = 'left';
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '700 14px "Segoe UI", Arial, sans-serif';
-        ctx.fillText(tb.label, tb.x + 8, tb.y + 16);
-        ctx.textAlign = 'right';
-        ctx.fillStyle = '#e2e8f0';
-        ctx.font = '700 14px "Segoe UI", Arial, sans-serif';
-        ctx.fillText('PSI', tb.x + 84, tb.y + 44);
-    }
-
-    drawRoundedRect(ctx, 732, 254, 254, 198, 12);
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.36)';
+    ctx.lineWidth = 1.8;
     ctx.stroke();
 
     ctx.textAlign = 'left';
     ctx.fillStyle = '#facc15';
-    ctx.font = '800 21px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('LAP', 748, 286);
+    ctx.font = '800 18px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('LAP', 714, 144);
     ctx.fillStyle = '#38bdf8';
-    ctx.fillText('SECTOR', 862, 286);
+    ctx.fillText('S', 846, 144);
 
+    // Current Lap Card
+    drawRoundedRect(ctx, 704, 186, 190, 92, 11);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.86)';
+    ctx.fill();
+    ctx.textAlign = 'left';
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 15px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('CURRENT LAP', 750, 326);
-    ctx.fillText('BEST LAP', 750, 396);
+    ctx.font = '700 14px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('CURRENT LAP', 716, 208);
+
+    // Best Lap Card
+    drawRoundedRect(ctx, 704, 292, 190, 86, 11);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.86)';
+    ctx.fill();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#c084fc';
+    ctx.font = '700 14px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('BEST LAP', 716, 314);
 
     const tex = new THREE.CanvasTexture(cvs);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -302,7 +252,6 @@ function buildGlyphAtlasTexture() {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // Row 0: crisp tall tabular digits & symbols (aspect-compensated for 2.67:1 physical TFT screen)
     const glyphs = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ':', '/', '-', 'R', 'N'];
     ctx.font = '800 50px "Segoe UI", Arial, sans-serif';
     for (let i = 0; i < glyphs.length; i++) {
@@ -313,23 +262,20 @@ function buildGlyphAtlasTexture() {
         ctx.restore();
     }
 
-    // Row 1: Manettino drive mode words (indices 0..3)
     const modes = ['STRADA', 'SPORT', 'CORSA', 'DRIFT'];
-    ctx.font = '800 30px "Segoe UI", Arial, sans-serif';
+    ctx.font = '800 32px "Segoe UI", Arial, sans-serif';
     for (let i = 0; i < modes.length; i++) {
         ctx.fillText(modes[i], i * 128 + 64, 96);
     }
 
-    // Row 2: Assist pill states (indices 0..3)
     const assists = ['ON', 'SPORT', 'RACE', 'OFF'];
-    ctx.font = '800 28px "Segoe UI", Arial, sans-serif';
+    ctx.font = '800 30px "Segoe UI", Arial, sans-serif';
     for (let i = 0; i < assists.length; i++) {
         ctx.fillText(assists[i], i * 128 + 64, 160);
     }
 
-    // Row 3: Extra states & degree symbol (indices 0..3)
     const extras = ['SLIP', 'AUTO', 'MAN', '°'];
-    ctx.font = '800 28px "Segoe UI", Arial, sans-serif';
+    ctx.font = '800 30px "Segoe UI", Arial, sans-serif';
     for (let i = 0; i < extras.length; i++) {
         ctx.fillText(extras[i], i * 128 + 64, 224);
     }
@@ -358,11 +304,11 @@ const CLUSTER_FRAGMENT_SHADER = /* glsl */`
 
     // uCore: (rpmFrac 0..1, speedKmh 0..999, gear -1..7, manualMode 0|1)
     uniform vec4 uCore;
-    // uLeftA: (boostCenti 0..185, oilTemp 0..199, waterTemp 0..199, driveModeIdx 0..3)
+    // uLeftA: (boostCenti 0..185, oilTemp, waterTemp, driveModeIdx 0..3)
     uniform vec4 uLeftA;
-    // uLeftB: (throttlePct 0..100, brakePct 0..100, isSliding 0|1, absWarn 0|1)
+    // uLeftB: (throttlePct, brakePct, isSliding 0|1, absWarn 0|1)
     uniform vec4 uLeftB;
-    // uTires: (flTemp, frTemp, rlTemp, rrTemp) integer degrees C
+    // uTires: kept for uniform interface compatibility
     uniform vec4 uTires;
     // uRaceMeta: (lapNum, totalLaps, sectorNum, hasBestLap 0|1)
     uniform vec4 uRaceMeta;
@@ -380,36 +326,30 @@ const CLUSTER_FRAGMENT_SHADER = /* glsl */`
         return pow(max(c, vec3(0.0)), vec3(2.2));
     }
 
-    // Signed distance to axis-aligned rounded rectangle (top-left x,y, size w,h, radius r)
     float sdRoundRect(vec2 p, vec2 topLeft, vec2 size, float r) {
         vec2 halfS = size * 0.5;
         vec2 q = abs(p - (topLeft + halfS)) - (halfS - vec2(r));
         return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
     }
 
-    // Sample single glyph from Row 0 of atlas (indices 0..15) inside target box
     float sampleGlyph(vec2 p, vec2 topLeft, vec2 size, float glyphIdx) {
         vec2 loc = (p - topLeft) / size;
         if (loc.x < 0.0 || loc.x > 1.0 || loc.y < 0.0 || loc.y > 1.0) return 0.0;
-        // Inset slightly horizontally to avoid neighbor bleed across 32px cell borders
-        float cellU = (clamp(glyphIdx, 0.0, 15.0) + mix(0.06, 0.94, loc.x)) / 16.0;
-        // Canvas row 0 is at top of texture -> OpenGL v in [0.75, 1.0]
-        float cellV = mix(0.985, 0.765, loc.y);
+        float cellU = (clamp(glyphIdx, 0.0, 15.0) + mix(0.07, 0.93, loc.x)) / 16.0;
+        float cellV = mix(0.985, 0.782, loc.y);
         return texture2D(uAtlasMap, vec2(cellU, cellV)).a;
     }
 
-    // Sample word cell from Rows 1..3 of atlas (row 1..3, col 0..3) inside target box
     float sampleWord(vec2 p, vec2 topLeft, vec2 size, float rowIdx, float colIdx) {
         vec2 loc = (p - topLeft) / size;
         if (loc.x < 0.0 || loc.x > 1.0 || loc.y < 0.0 || loc.y > 1.0) return 0.0;
-        float u = (clamp(colIdx, 0.0, 3.0) + mix(0.02, 0.98, loc.x)) / 4.0;
-        float vTop = 1.0 - rowIdx * 0.25 - 0.012;
-        float vBot = 1.0 - (rowIdx + 1.0) * 0.25 + 0.012;
+        float u = (clamp(colIdx, 0.0, 3.0) + mix(0.03, 0.97, loc.x)) / 4.0;
+        float vTop = 1.0 - rowIdx * 0.25 - 0.018;
+        float vBot = 1.0 - (rowIdx + 1.0) * 0.25 + 0.018;
         float v = mix(vTop, vBot, loc.y);
         return texture2D(uAtlasMap, vec2(u, v)).a;
     }
 
-    // Sample integer 0..999 right-aligned or zero-padded inside 3 glyph slots
     float sampleInt3(vec2 p, vec2 topLeft, vec2 charSize, float adv, float val, bool padZero) {
         float n = clamp(floor(val + 0.5), 0.0, 999.0);
         float d2 = floor(n / 100.0);
@@ -426,7 +366,6 @@ const CLUSTER_FRAGMENT_SHADER = /* glsl */`
         return a;
     }
 
-    // Sample 2-digit zero-padded integer 00..99
     float sampleInt2(vec2 p, vec2 topLeft, vec2 charSize, float adv, float val) {
         float n = clamp(floor(val + 0.5), 0.0, 99.0);
         float d1 = floor(n / 10.0);
@@ -436,7 +375,6 @@ const CLUSTER_FRAGMENT_SHADER = /* glsl */`
         return a;
     }
 
-    // Sample X.XX fixed-point (val = centi-units 0..999) -> "1.85"
     float sampleFixed1_2(vec2 p, vec2 topLeft, vec2 charSize, float adv, float centiVal) {
         float n = clamp(floor(centiVal + 0.5), 0.0, 999.0);
         float d2 = floor(n / 100.0);
@@ -449,295 +387,193 @@ const CLUSTER_FRAGMENT_SHADER = /* glsl */`
         return a;
     }
 
-    // Sample XX.X fixed-point (val = tenths 0..999) -> "31.4"
-    float sampleFixed2_1(vec2 p, vec2 topLeft, vec2 charSize, float adv, float tenthsVal) {
-        float n = clamp(floor(tenthsVal + 0.5), 0.0, 999.0);
-        float d2 = floor(n / 100.0);
-        float d1 = floor(mod(n, 100.0) / 10.0);
-        float d0 = floor(mod(n, 10.0));
-        float a = sampleGlyph(p, topLeft, charSize, d2);
-        a = max(a, sampleGlyph(p, topLeft + vec2(adv, 0.0), charSize, d1));
-        a = max(a, sampleGlyph(p, topLeft + vec2(adv * 1.84, 0.0), charSize, 10.0)); // '.'
-        a = max(a, sampleGlyph(p, topLeft + vec2(adv * 2.46, 0.0), charSize, d0));
-        return a;
-    }
-
-    // Sample MM:SS.cc or --:--.--
     float sampleLapClock(vec2 p, vec2 topLeft, vec2 charSize, float adv, float mins, float secs, float centi, bool valid) {
         float a = 0.0;
         if (!valid) {
             a = max(a, sampleGlyph(p, topLeft + vec2(adv * 0.0,  0.0), charSize, 13.0));
             a = max(a, sampleGlyph(p, topLeft + vec2(adv * 1.0,  0.0), charSize, 13.0));
-            a = max(a, sampleGlyph(p, topLeft + vec2(adv * 1.85, 0.0), charSize, 11.0)); // ':'
+            a = max(a, sampleGlyph(p, topLeft + vec2(adv * 1.85, 0.0), charSize, 11.0));
             a = max(a, sampleGlyph(p, topLeft + vec2(adv * 2.55, 0.0), charSize, 13.0));
             a = max(a, sampleGlyph(p, topLeft + vec2(adv * 3.55, 0.0), charSize, 13.0));
-            a = max(a, sampleGlyph(p, topLeft + vec2(adv * 4.40, 0.0), charSize, 10.0)); // '.'
+            a = max(a, sampleGlyph(p, topLeft + vec2(adv * 4.40, 0.0), charSize, 10.0));
             a = max(a, sampleGlyph(p, topLeft + vec2(adv * 5.05, 0.0), charSize, 13.0));
             a = max(a, sampleGlyph(p, topLeft + vec2(adv * 6.05, 0.0), charSize, 13.0));
             return a;
         }
         a = max(a, sampleInt2(p, topLeft, charSize, adv, mins));
-        a = max(a, sampleGlyph(p, topLeft + vec2(adv * 1.85, 0.0), charSize, 11.0)); // ':'
+        a = max(a, sampleGlyph(p, topLeft + vec2(adv * 1.85, 0.0), charSize, 11.0));
         a = max(a, sampleInt2(p, topLeft + vec2(adv * 2.55, 0.0), charSize, adv, secs));
-        a = max(a, sampleGlyph(p, topLeft + vec2(adv * 4.40, 0.0), charSize, 10.0)); // '.'
+        a = max(a, sampleGlyph(p, topLeft + vec2(adv * 4.40, 0.0), charSize, 10.0));
         a = max(a, sampleInt2(p, topLeft + vec2(adv * 5.05, 0.0), charSize, adv, centi));
         return a;
     }
 
-    vec3 tireTempColor(float t) {
-        if (t >= 94.0) return srgbToLin(vec3(0.937, 0.267, 0.267)); // #ef4444
-        if (t >= 72.0) return srgbToLin(vec3(0.133, 0.773, 0.369)); // #22c55e
-        return srgbToLin(vec3(0.220, 0.741, 0.973));                // #38bdf8
-    }
-
     void main() {
-        // Exact 1024x512 top-left Canvas2D coordinate space
         vec2 p = vec2(vUv.x * 1024.0, (1.0 - vUv.y) * 512.0);
         vec3 col = texture2D(uStaticMap, vUv).rgb;
 
-        vec3 cGold   = srgbToLin(vec3(0.980, 0.800, 0.082)); // #facc15
-        vec3 cAmber  = srgbToLin(vec3(0.961, 0.620, 0.043)); // #f59e0b
-        vec3 cRed    = srgbToLin(vec3(0.937, 0.267, 0.267)); // #ef4444
-        vec3 cGreen  = srgbToLin(vec3(0.133, 0.773, 0.369)); // #22c55e
-        vec3 cCyan   = srgbToLin(vec3(0.220, 0.741, 0.973)); // #38bdf8
-        vec3 cWhite  = srgbToLin(vec3(0.973, 0.980, 0.988)); // #f8fafc
-        vec3 cSoftW  = srgbToLin(vec3(0.886, 0.910, 0.941)); // #e2e8f0
-        vec3 cPurple = srgbToLin(vec3(0.659, 0.333, 0.969)); // #a855f7
-        vec3 cSlate  = srgbToLin(vec3(0.580, 0.639, 0.722)); // #94a3b8
-        vec3 cCrimson = srgbToLin(vec3(1.000, 0.165, 0.122)); // #ff2a1f
+        vec3 cGold    = srgbToLin(vec3(0.980, 0.800, 0.082));
+        vec3 cAmber   = srgbToLin(vec3(0.961, 0.620, 0.043));
+        vec3 cRed     = srgbToLin(vec3(0.937, 0.267, 0.267));
+        vec3 cGreen   = srgbToLin(vec3(0.133, 0.773, 0.369));
+        vec3 cCyan    = srgbToLin(vec3(0.220, 0.741, 0.973));
+        vec3 cWhite   = srgbToLin(vec3(0.973, 0.980, 0.988));
+        vec3 cPurple  = srgbToLin(vec3(0.753, 0.518, 0.988));
+        vec3 cSlate   = srgbToLin(vec3(0.580, 0.639, 0.722));
+        vec3 cCrimson = srgbToLin(vec3(1.000, 0.165, 0.122));
 
         // =====================================================================
-        // REGION 1: LEFT TFT PANEL (p.x < 312)
+        // REGION 1: LEFT ESSENTIAL POD (x: 118..332)
         // =====================================================================
-        if (p.x < 312.0) {
+        if (p.x >= 114.0 && p.x <= 336.0) {
             float modeIdx = floor(uLeftA.w + 0.5);
             vec3 modeAccent = (modeIdx < 0.5) ? cGreen : ((modeIdx < 1.5) ? cCyan : ((modeIdx < 2.5) ? cRed : cAmber));
 
-            // 1A. Manettino mode border + crisp word
-            if (p.y >= 38.0 && p.y <= 90.0) {
-                float dBox = sdRoundRect(p, vec2(36.0, 42.0), vec2(258.0, 44.0), 10.0);
-                float borderA = 1.0 - smoothstep(1.2, 2.2, abs(dBox));
+            // 1A. Drive Mode Pill
+            if (p.y >= 114.0 && p.y <= 174.0) {
+                float dBox = sdRoundRect(p, vec2(130.0, 118.0), vec2(190.0, 52.0), 11.0);
+                float borderA = 1.0 - smoothstep(1.2, 2.3, abs(dBox));
                 col = mix(col, modeAccent, borderA);
-                float wA = sampleWord(p, vec2(40.0, 46.0), vec2(126.0, 38.0), 1.0, modeIdx);
+                float wA = sampleWord(p, vec2(134.0, 123.0), vec2(126.0, 42.0), 1.0, modeIdx);
                 col = mix(col, modeAccent, wA);
             }
 
-            // 1B. Turbo Boost readout & bar
-            if (p.y >= 94.0 && p.y <= 156.0) {
+            // 1B. Turbo Boost Value & Bar
+            if (p.y >= 182.0 && p.y <= 252.0) {
                 float bCenti = uLeftA.x;
-                float bA = sampleFixed1_2(p, vec2(174.0, 97.0), vec2(20.0, 40.0), 15.0, bCenti);
+                float bA = sampleFixed1_2(p, vec2(204.0, 185.0), vec2(19.0, 36.0), 14.0, bCenti);
                 col = mix(col, cCyan, bA);
                 float bFrac = clamp(bCenti / 185.0, 0.0, 1.0);
                 if (bFrac > 0.01) {
-                    float barW = max(8.0, 250.0 * bFrac);
-                    float dBar = sdRoundRect(p, vec2(40.0, 138.0), vec2(barW, 12.0), 5.0);
-                    float fillA = 1.0 - smoothstep(-0.7, 0.7, dBar);
-                    col = mix(col, bCenti > 145.0 ? cRed : cCyan, fillA);
+                    float barW = max(8.0, 180.0 * bFrac);
+                    float dBar = sdRoundRect(p, vec2(135.0, 231.0), vec2(barW, 12.0), 4.0);
+                    col = mix(col, bCenti > 145.0 ? cRed : cCyan, 1.0 - smoothstep(-0.7, 0.7, dBar));
                 }
             }
 
-            // 1C. Oil Temp readout & bar
-            if (p.y >= 160.0 && p.y <= 218.0) {
-                float oilT = uLeftA.y;
-                float oA = sampleInt3(p, vec2(211.0, 163.0), vec2(19.0, 38.0), 14.5, oilT, false);
-                col = mix(col, cWhite, oA);
-                float barW = 250.0 * clamp(oilT / 140.0, 0.1, 1.0);
-                float dBar = sdRoundRect(p, vec2(40.0, 204.0), vec2(barW, 8.0), 4.0);
-                col = mix(col, cAmber, 1.0 - smoothstep(-0.7, 0.7, dBar));
-            }
-
-            // 1D. H2O Temp readout & bar
-            if (p.y >= 220.0 && p.y <= 278.0) {
-                float wT = uLeftA.z;
-                float wA = sampleInt3(p, vec2(211.0, 223.0), vec2(19.0, 38.0), 14.5, wT, false);
-                col = mix(col, cWhite, wA);
-                float barW = 250.0 * clamp(wT / 120.0, 0.1, 1.0);
-                float dBar = sdRoundRect(p, vec2(40.0, 264.0), vec2(barW, 8.0), 4.0);
-                col = mix(col, cGreen, 1.0 - smoothstep(-0.7, 0.7, dBar));
-            }
-
-            // 1E. Throttle & Brake pedal telemetry
-            if (p.y >= 290.0 && p.y <= 346.0) {
-                float thr = uLeftB.x;
-                float brk = uLeftB.y;
-                float tA = sampleInt3(p, vec2(74.0, 293.0), vec2(14.0, 29.0), 11.0, thr, false);
-                col = mix(col, cGreen, tA);
-                float kA = sampleInt3(p, vec2(236.0, 293.0), vec2(14.0, 29.0), 11.0, brk, false);
-                col = mix(col, cRed, kA);
-                if (thr > 0.5) {
-                    float dT = sdRoundRect(p, vec2(40.0, 328.0), vec2(max(6.0, 118.0 * thr * 0.01), 12.0), 4.0);
-                    col = mix(col, cGreen, 1.0 - smoothstep(-0.7, 0.7, dT));
-                }
-                if (brk > 0.5) {
-                    float dB = sdRoundRect(p, vec2(172.0, 328.0), vec2(max(6.0, 118.0 * brk * 0.01), 12.0), 4.0);
-                    col = mix(col, cRed, 1.0 - smoothstep(-0.7, 0.7, dB));
-                }
-            }
-
-            // 1F. TC / ABS / ESC Assist Pills
-            if (p.y >= 372.0 && p.y <= 448.0) {
+            // 1C. TC & ABS Essential Assist Pills
+            if (p.y >= 264.0 && p.y <= 380.0) {
                 bool sliding = uLeftB.z > 0.5;
                 bool absWarn = uLeftB.w > 0.5;
                 vec3 cGreenText = srgbToLin(vec3(0.290, 0.871, 0.502));
                 vec3 cRedText   = srgbToLin(vec3(0.973, 0.443, 0.443));
                 vec3 cAmberText = srgbToLin(vec3(0.984, 0.749, 0.141));
 
-                for (int bi = 0; bi < 3; bi++) {
-                    float bx = 38.0 + float(bi) * 87.0;
-                    if (p.x < bx - 3.0 || p.x > bx + 83.0) continue;
+                for (int bi = 0; bi < 2; bi++) {
+                    float bx = 132.0 + float(bi) * 96.0;
+                    if (p.x < bx - 3.0 || p.x > bx + 93.0) continue;
                     float rowW = 2.0;
                     float colW = 0.0;
                     bool warn = false;
                     bool isOn = true;
                     if (bi == 0) {
-                        // TC: STRADA=ON(0), SPORT=SPORT(1), CORSA=RACE(2), DRIFT=OFF(3); sliding=SLIP(row3,col0)
                         if (sliding) { rowW = 3.0; colW = 0.0; warn = true; isOn = false; }
                         else { colW = modeIdx; isOn = (modeIdx < 2.5); }
-                    } else if (bi == 1) {
-                        // ABS: CORSA=RACE(2), else ON(0)
+                    } else {
                         colW = (modeIdx > 1.5 && modeIdx < 2.5) ? 2.0 : 0.0;
                         warn = absWarn;
                         isOn = true;
-                    } else {
-                        // ESC: STRADA=ON(0), SPORT=SPORT(1), CORSA/DRIFT=OFF(3)
-                        colW = (modeIdx < 0.5) ? 0.0 : ((modeIdx < 1.5) ? 1.0 : 3.0);
-                        isOn = (modeIdx < 1.5);
                     }
-                    float dPill = sdRoundRect(p, vec2(bx, 376.0), vec2(80.0, 68.0), 10.0);
+                    float dPill = sdRoundRect(p, vec2(bx, 268.0), vec2(90.0, 108.0), 11.0);
                     if (warn) {
-                        float inPill = 1.0 - smoothstep(-0.7, 0.7, dPill);
-                        col = mix(col, cAmber, inPill * 0.22);
+                        col = mix(col, cAmber, (1.0 - smoothstep(-0.7, 0.7, dPill)) * 0.24);
                     }
                     vec3 borderC = warn ? cAmber : (isOn ? cGreen : cRed);
-                    float bEdge = 1.0 - smoothstep(0.9, 1.9, abs(dPill));
-                    col = mix(col, borderC, bEdge);
+                    col = mix(col, borderC, 1.0 - smoothstep(1.0, 2.1, abs(dPill)));
 
-                    float textA = sampleWord(p, vec2(bx + 2.0, 412.0), vec2(76.0, 29.0), rowW, colW);
+                    float textA = sampleWord(p, vec2(bx + 3.0, 320.0), vec2(84.0, 36.0), rowW, colW);
                     vec3 textC = warn ? cAmberText : (isOn ? cGreenText : cRedText);
                     col = mix(col, textC, textA);
                 }
             }
         }
         // =====================================================================
-        // REGION 2: CENTER FERRARI TACHOMETER (p.x in [312, 712])
+        // REGION 2: CENTER FERRARI TACHOMETER + BIG GEAR + BIG SPEED
         // =====================================================================
-        else if (p.x <= 712.0) {
+        else if (p.x > 332.0 && p.x < 692.0) {
             float rpmFrac = clamp(uCore.x, 0.0, 1.0);
-            float dialScaleX = 0.748;
-            vec2 dp = vec2((p.x - 512.0) / dialScaleX, p.y - 260.0);
+            float dialScaleX = 0.784;
+            vec2 dp = vec2((p.x - 512.0) / dialScaleX, p.y - 228.0);
             float r = length(dp);
-            // Angle matches Canvas2D atan2(y, x) clockwise from +X, shifted so startAng (0.75*PI) = 0
+            float startAng = 0.78 * PI;
+            float sweepAng = 1.44 * PI;
             float ang = atan(dp.y, dp.x);
-            float relAng = mod(ang - 0.75 * PI + TWO_PI, TWO_PI);
-            float sweepEnd = 1.50 * PI * rpmFrac;
+            float relAng = mod(ang - startAng + TWO_PI, TWO_PI);
+            float sweepEnd = sweepAng * rpmFrac;
 
-            // 2A. Dynamic Glowing RPM Sweep Arc (r = 182 +/- 5)
-            float arcRadMask = 1.0 - smoothstep(4.2, 5.6, abs(r - 182.0));
-            float arcAngMask = step(0.0, relAng) * (1.0 - smoothstep(sweepEnd - 0.010, sweepEnd + 0.010, relAng));
+            // 2A. Dynamic Glowing RPM Sweep Arc (r = 171 +/- 5)
+            float arcRadMask = 1.0 - smoothstep(4.2, 5.8, abs(r - 171.0));
+            float arcAngMask = step(0.0, relAng) * (1.0 - smoothstep(sweepEnd - 0.012, sweepEnd + 0.012, relAng));
             float arcMask = arcRadMask * arcAngMask * step(0.002, rpmFrac);
             if (arcMask > 0.001) {
                 vec3 arcCol = (rpmFrac >= (7800.0 / 9000.0)) ? cRed : ((rpmFrac >= (6200.0 / 9000.0)) ? cAmber : cGold);
                 col = mix(col, arcCol, arcMask);
             }
 
-            // 2B. Centered Gear Readout (R / N / 1..7)
-            if (p.x >= 470.0 && p.x <= 554.0 && p.y >= 200.0 && p.y <= 290.0) {
-                float rawG = floor(uCore.z + 0.5);
-                float gIdx = (rawG < 0.0) ? 14.0 : ((rawG < 0.5) ? 15.0 : clamp(rawG, 1.0, 7.0));
-                float gA = sampleGlyph(p, vec2(481.0, 204.0), vec2(62.0, 86.0), gIdx);
-                col = mix(col, rawG < 0.0 ? cRed : cGold, gA);
-            }
-
-            // 2C. Centered 3-Digit Speed & AUTO/MAN Badge
-            if (p.x >= 455.0 && p.x <= 575.0 && p.y >= 302.0 && p.y <= 384.0) {
-                float sA = sampleInt3(p, vec2(462.0, 304.0), vec2(37.0, 56.0), 31.0, uCore.y, true);
-                col = mix(col, cWhite, sA);
-                float modeWordCol = (uCore.w > 0.5) ? 2.0 : 1.0; // 2=MAN, 1=AUTO
-                float mA = sampleWord(p, vec2(510.0, 353.0), vec2(58.0, 24.0), 3.0, modeWordCol);
-                col = mix(col, cSlate, mA);
-            }
-
-            // 2D. Smooth 60-120 Hz Rotating Crimson Tapered Needle + Hub Cap (on top)
-            float needleAng = 0.75 * PI + sweepEnd;
+            // 2B. Perimeter Crimson Tachometer Pointer (outer sweep ring r=104..180 so center Gear/Speed stay 100% unobstructed!)
+            float needleAng = startAng + sweepEnd;
             float cn = cos(needleAng);
             float sn = sin(needleAng);
-            // Rotate dp into needle local space (+X along tip, Y perpendicular)
             vec2 np = vec2(dp.x * cn + dp.y * sn, -dp.x * sn + dp.y * cn);
-            if (np.x >= -20.0 && np.x <= 192.0 && abs(np.y) <= 8.0) {
-                float tAlong = clamp((np.x + 18.0) / 202.0, 0.0, 1.0);
-                float halfW = (np.x > 184.0)
-                    ? max(0.0, (190.0 - np.x) * (2.0 / 6.0))
-                    : mix(5.0, 2.0, tAlong);
-                float dX = max(-18.0 - np.x, np.x - 190.0);
+            if (np.x >= 96.0 && np.x <= 184.0 && abs(np.y) <= 9.0) {
+                float tAlong = clamp((np.x - 98.0) / 82.0, 0.0, 1.0);
+                float halfW = (np.x > 176.0)
+                    ? max(0.0, (182.0 - np.x) * (2.5 / 6.0))
+                    : mix(4.8, 2.2, tAlong);
+                float dX = max(98.0 - np.x, np.x - 182.0);
                 float dY = abs(np.y) - halfW;
-                float dNeedle = max(dX, dY);
-                float nA = 1.0 - smoothstep(-0.9, 0.9, dNeedle);
+                float nA = 1.0 - smoothstep(-0.9, 0.9, max(dX, dY));
                 col = mix(col, cCrimson, nA);
             }
 
-            // Center Hub Cap (r = 16 fill + silver bevel stroke)
-            if (r <= 20.0) {
-                float hubFill = 1.0 - smoothstep(15.2, 16.6, r);
-                col = mix(col, srgbToLin(vec3(0.118, 0.161, 0.231)), hubFill);
-                float hubRing = 1.0 - smoothstep(1.1, 2.2, abs(r - 16.0));
-                col = mix(col, cSlate, hubRing);
+            // 2C. BIG Centered Gear Indicator (100% above steering airbag hub!)
+            if (p.x >= 474.0 && p.x <= 550.0 && p.y >= 166.0 && p.y <= 246.0) {
+                float rawG = floor(uCore.z + 0.5);
+                float gIdx = (rawG < 0.0) ? 14.0 : ((rawG < 0.5) ? 15.0 : clamp(rawG, 1.0, 7.0));
+                float gA = sampleGlyph(p, vec2(484.0, 168.0), vec2(56.0, 76.0), gIdx);
+                col = mix(col, rawG < 0.0 ? cRed : cGold, gA);
+            }
+
+            // 2D. BIG Centered Digital Speed (KM/H) + AUTO/MAN Badge (100% above steering airbag hub!)
+            if (p.x >= 454.0 && p.x <= 574.0 && p.y >= 244.0 && p.y <= 322.0) {
+                float sA = sampleInt3(p, vec2(463.0, 246.0), vec2(36.0, 52.0), 30.5, uCore.y, false);
+                col = mix(col, cWhite, sA);
+                float modeWordCol = (uCore.w > 0.5) ? 2.0 : 1.0;
+                float mA = sampleWord(p, vec2(512.0, 294.0), vec2(58.0, 24.0), 3.0, modeWordCol);
+                col = mix(col, cSlate, mA);
             }
         }
         // =====================================================================
-        // REGION 3: RIGHT TFT PANEL (p.x > 712)
+        // REGION 3: RIGHT ESSENTIAL POD (x: 692..906)
         // =====================================================================
-        else {
-            // 3A. 4-Tire Thermal Boxes (FL, FR, RL, RR)
-            if (p.y >= 84.0 && p.y <= 232.0) {
-                for (int ti = 0; ti < 4; ti++) {
-                    float tx = (ti == 0 || ti == 2) ? 734.0 : 894.0;
-                    float ty = (ti < 2) ? 88.0 : 164.0;
-                    if (p.x < tx - 3.0 || p.x > tx + 95.0 || p.y < ty - 3.0 || p.y > ty + 65.0) continue;
-                    float tVal = (ti == 0) ? uTires.x : ((ti == 1) ? uTires.y : ((ti == 2) ? uTires.z : uTires.w));
-                    vec3 tCol = tireTempColor(tVal);
-                    float dBox = sdRoundRect(p, vec2(tx, ty), vec2(92.0, 62.0), 8.0);
-                    float bEdge = 1.0 - smoothstep(0.9, 1.9, abs(dBox));
-                    col = mix(col, tCol, bEdge);
-
-                    // Temperature digits + degree glyph
-                    float degA = sampleInt3(p, vec2(tx + 40.0, ty + 3.0), vec2(14.5, 29.0), 11.0, tVal, false);
-                    float symA = sampleWord(p, vec2(tx + 68.0, ty + 3.0), vec2(28.0, 24.0), 3.0, 3.0);
-                    col = mix(col, tCol, max(degA, symA));
-
-                    // PSI (30.5 + (temp - 60) * 0.085) in tenths
-                    float psiTenths = floor((30.5 + (tVal - 60.0) * 0.085) * 10.0 + 0.5);
-                    float psiA = sampleFixed2_1(p, vec2(tx + 10.0, ty + 29.0), vec2(14.0, 28.0), 10.6, psiTenths);
-                    col = mix(col, cSoftW, psiA);
-                }
-            }
-
-            // 3B. Lap X/Y & Sector Z header
-            if (p.y >= 266.0 && p.y <= 306.0) {
+        else if (p.x >= 688.0 && p.x <= 912.0) {
+            // 3A. Lap X/Y & Sector S#
+            if (p.y >= 124.0 && p.y <= 164.0) {
                 float lapN = clamp(floor(uRaceMeta.x + 0.5), 1.0, 9.0);
                 float totN = clamp(floor(uRaceMeta.y + 0.5), 1.0, 9.0);
                 float secN = clamp(floor(uRaceMeta.z + 0.5), 1.0, 9.0);
-                float lA = sampleGlyph(p, vec2(793.0, 270.0), vec2(19.0, 30.0), lapN);
-                lA = max(lA, sampleGlyph(p, vec2(809.0, 270.0), vec2(16.0, 30.0), 12.0)); // '/'
-                lA = max(lA, sampleGlyph(p, vec2(822.0, 270.0), vec2(19.0, 30.0), totN));
+                float lA = sampleGlyph(p, vec2(756.0, 127.0), vec2(19.0, 32.0), lapN);
+                lA = max(lA, sampleGlyph(p, vec2(773.0, 127.0), vec2(15.0, 32.0), 12.0));
+                lA = max(lA, sampleGlyph(p, vec2(786.0, 127.0), vec2(19.0, 32.0), totN));
                 col = mix(col, cGold, lA);
 
-                float secA = sampleGlyph(p, vec2(950.0, 270.0), vec2(19.0, 30.0), secN);
+                float secA = sampleGlyph(p, vec2(860.0, 127.0), vec2(19.0, 32.0), secN);
                 col = mix(col, cCyan, secA);
             }
 
-            // 3C. Current Lap Clock (MM:SS.cc)
-            if (p.y >= 336.0 && p.y <= 382.0) {
+            // 3B. Current Lap Clock (MM:SS.cc)
+            if (p.y >= 224.0 && p.y <= 270.0) {
                 float curA = sampleLapClock(
-                    p, vec2(746.0, 338.0), vec2(26.0, 40.0), 21.0,
+                    p, vec2(716.0, 226.0), vec2(22.0, 38.0), 19.8,
                     uLapTime.x, uLapTime.y, uLapTime.z, true
                 );
                 col = mix(col, cWhite, curA);
             }
 
-            // 3D. Best Lap Clock (MM:SS.cc or --:--.--)
-            if (p.y >= 406.0 && p.y <= 448.0) {
+            // 3C. Best Lap Clock (MM:SS.cc or --:--.--)
+            if (p.y >= 328.0 && p.y <= 370.0) {
                 float bestA = sampleLapClock(
-                    p, vec2(746.0, 408.0), vec2(22.0, 34.0), 17.5,
+                    p, vec2(716.0, 330.0), vec2(20.0, 34.0), 18.6,
                     uLapTime.w, uBestTime.x, uBestTime.y, uRaceMeta.w > 0.5
                 );
                 col = mix(col, cPurple, bestA);
@@ -828,9 +664,6 @@ export function createGpuClusterDisplay() {
         ).toLowerCase();
         const modeIdx = MODE_INDEX[driveModeKey] ?? 1;
 
-        const oilTemp = Math.round(clamp(94 + (rpm / 8850) * 16 + (speedKmh / 320) * 6, 90, 118));
-        const waterTemp = Math.round(clamp(85 + (rpm / 8850) * 8, 84, 98));
-
         const lapNum = (simState && simState.currentLap) || (busState && busState.currentLap) || 1;
         const totalLaps = (simState && simState.totalLaps) || (busState && busState.totalLaps) || CIRCUIT_CONSTANTS.TOTAL_LAPS;
         const sectorNum = (simState && simState.currentSector) || (busState && busState.currentSector) || 1;
@@ -841,14 +674,16 @@ export function createGpuClusterDisplay() {
         const bestClock = splitLapClockMs(bestLapMs);
 
         uniforms.uCore.value.set(clamp(rpm / 9000.0, 0.0, 1.0), speedKmh, rawGear, manualMode ? 1.0 : 0.0);
-        uniforms.uLeftA.value.set(Math.round(boostBar * 100), oilTemp, waterTemp, modeIdx);
+        uniforms.uLeftA.value.set(Math.round(boostBar * 100), 94, 85, modeIdx);
         uniforms.uLeftB.value.set(throttlePct, brakePct, isSliding ? 1.0 : 0.0, brakePct > 85 ? 1.0 : 0.0);
-        uniforms.uTires.value.set(
-            Math.round(tireTempC[0]),
-            Math.round(tireTempC[1]),
-            Math.round(tireTempC[2]),
-            Math.round(tireTempC[3])
-        );
+        if (tireTempC && tireTempC.length >= 4) {
+            uniforms.uTires.value.set(
+                Math.round(tireTempC[0]),
+                Math.round(tireTempC[1]),
+                Math.round(tireTempC[2]),
+                Math.round(tireTempC[3])
+            );
+        }
         uniforms.uRaceMeta.value.set(lapNum, totalLaps, sectorNum, bestClock.valid ? 1.0 : 0.0);
         uniforms.uLapTime.value.set(curClock.min, curClock.sec, curClock.centi, bestClock.min);
         uniforms.uBestTime.value.set(bestClock.sec, bestClock.centi, 1.06, 0.0);

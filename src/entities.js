@@ -984,40 +984,41 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         }
         cockpitClusterGroup = new THREE.Group();
         cockpitClusterGroup.name = 'cockpitClusterGroup';
-        cockpitClusterGroup.position.set(-0.346, 0.826, -0.436);
-        cockpitClusterGroup.rotation.x = -0.36;
+        // Seated squarely in the unoccluded upper steering-wheel sightline aperture
+        // (eye=[-0.346, 1.045, 0.068] looking through wheel rim y=[0.855..0.935] at z=-0.346)
+        cockpitClusterGroup.position.set(-0.346, 0.856, -0.458);
+        cockpitClusterGroup.rotation.x = -0.22;
 
         const bezelMat = new THREE.MeshStandardMaterial({
             name: 'ApexClusterBezel',
-            color: 0x101318,
-            roughness: 0.88,
-            metalness: 0.05
+            color: 0x0b0e13,
+            roughness: 0.86,
+            metalness: 0.08
         });
-        const bezelMesh = new THREE.Mesh(new THREE.BoxGeometry(0.336, 0.130, 0.008), bezelMat);
+        const bezelMesh = new THREE.Mesh(new THREE.BoxGeometry(0.296, 0.120, 0.008), bezelMat);
         bezelMesh.name = 'cockpitClusterBezel';
         bezelMesh.position.set(0, 0, -0.005);
         cockpitClusterGroup.add(bezelMesh);
 
-        // Dark charcoal arched binnacle cowl behind TFT screen (z=-0.016..-0.004, peak y=+0.118)
-        // cleanly occluding 100% of dead yellow GLB dial & black crescent from driver eye
+        // Tight recessed binnacle seal hugging the top edge (eliminates dead empty black void above cluster)
         const archShape = new THREE.Shape();
-        archShape.moveTo(-0.175, -0.068);
-        archShape.lineTo(0.175, -0.068);
-        archShape.lineTo(0.175, 0.068);
-        archShape.quadraticCurveTo(0.0, 0.168, -0.175, 0.068);
+        archShape.moveTo(-0.156, -0.064);
+        archShape.lineTo(0.156, -0.064);
+        archShape.lineTo(0.156, 0.056);
+        archShape.quadraticCurveTo(0.0, 0.082, -0.156, 0.056);
         archShape.closePath();
         const archGeo = new THREE.ExtrudeGeometry(archShape, {
-            depth: 0.012,
+            depth: 0.014,
             bevelEnabled: false,
             curveSegments: 20
         });
         const archMask = new THREE.Mesh(archGeo, bezelMat);
         archMask.name = 'cockpitClusterArchMask';
-        archMask.position.set(0, 0, -0.016);
+        archMask.position.set(0, 0, -0.017);
         cockpitClusterGroup.add(archMask);
 
         gpuClusterDisplay = createGpuClusterDisplay();
-        cockpitClusterMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.326, 0.122), gpuClusterDisplay.material);
+        cockpitClusterMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.286, 0.112), gpuClusterDisplay.material);
         cockpitClusterMesh.name = 'cockpitClusterMesh';
         cockpitClusterMesh.position.set(0, 0, 0.001);
         cockpitClusterGroup.add(cockpitClusterMesh);
