@@ -985,9 +985,12 @@ export async function init() {
         x: 0,
         z: 40,
         vx: 0,
+        vy: 0,
         speed: 0,
         radius: CIRCUIT_CONSTANTS.CAR_COLLISION_RADIUS,
-        isWalking: false
+        isWalking: false,
+        walkerX: 0,
+        walkerZ: 40
     };
     const _hudSimState = {
         dt: 0.016,
@@ -1169,13 +1172,15 @@ export async function init() {
             prevWalkerMoving = isMoving;
         }
 
-        // 2. AI Rivals & Race State Sequence
+        // 2. AI Rivals & Race State Sequence (always track parked player car + walker when on foot!)
         _playerStateAI.x = carEntity.carRoot.position.x;
         _playerStateAI.z = carEntity.carRoot.position.z;
-        _playerStateAI.vx = physics.state.vx;
-        _playerStateAI.vy = physics.state.vy;
-        _playerStateAI.speed = Math.hypot(physics.state.vx || 0, physics.state.vy || 0);
+        _playerStateAI.vx = playerMode === 'walking' ? 0 : physics.state.vx;
+        _playerStateAI.vy = playerMode === 'walking' ? 0 : physics.state.vy;
+        _playerStateAI.speed = playerMode === 'walking' ? 0 : Math.hypot(physics.state.vx || 0, physics.state.vy || 0);
         _playerStateAI.isWalking = (playerMode === 'walking');
+        _playerStateAI.walkerX = charSys.walkerGroup.position.x;
+        _playerStateAI.walkerZ = charSys.walkerGroup.position.z;
 
         aiRacers.update(dt, _playerStateAI);
         aiRacers.stepRaceSequence(dt, false);

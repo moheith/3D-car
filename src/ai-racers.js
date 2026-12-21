@@ -1666,6 +1666,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         let nearestThreatDs = Infinity;
         let nearestThreatOff = 0.0;
         let nearestThreatSpd = racer.topSpeed;
+        let nearestHazardDs = Infinity;
+        let nearestHazardOff = 0.0;
         let closestBlockingDist = Infinity;
         let closestBlockingSpeed = racer.topSpeed;
         let maxDraft = 0.0;
@@ -1697,16 +1699,30 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
                 }
             }
 
-            // B) Forward Threat for Committed Overtaking (pick NEAREST blocking car!)
-            if (ds > 0.2 && ds < 38.0 && absDd < 3.10) {
-                const closingSpeed = racer.speed - otherSpeed;
-                if ((closingSpeed > -2.0 || ds < 17.5) && ds < nearestThreatDs) {
+            // B) Forward Threat for Committed Overtaking (track stationary hazards independently so traffic never blinds AI!)
+            const closingSpeed = racer.speed - otherSpeed;
+            const isSlowHazard = otherSpeed < 8.5;
+            const threatHorizon = (isSlowHazard && closingSpeed > 5.0)
+                ? clamp((closingSpeed * closingSpeed) / (2.0 * 11.5) + 28.0, 44.0, 118.0)
+                : 38.0;
+            const latSenseBand = isSlowHazard ? 3.85 : 3.10;
+            if (ds > 0.2 && ds < threatHorizon && absDd < latSenseBand) {
+                if (isSlowHazard) {
+                    if (ds < nearestHazardDs) {
+                        nearestHazardDs = ds;
+                        nearestHazardOff = otherOffset;
+                    }
+                } else if ((closingSpeed > -2.0 || ds < 17.5) && ds < nearestThreatDs) {
                     nearestThreatDs = ds;
                     nearestThreatOff = otherOffset;
                     nearestThreatSpd = otherSpeed;
                 }
-                const safeHeadway = 5.6 + Math.max(0, racer.speed * 0.16);
-                if (absDd < 2.25 && ds < safeHeadway + 4.4 && ds < closestBlockingDist) {
+                const hazardExtraHeadway = isSlowHazard
+                    ? clamp((closingSpeed * closingSpeed) / (2.0 * 13.0) + 12.0, 14.0, 62.0)
+                    : 0.0;
+                const safeHeadway = 5.6 + Math.max(0, racer.speed * 0.16) + hazardExtraHeadway;
+                const blockBand = isSlowHazard ? 2.65 : 2.25;
+                if (absDd < blockBand && ds < safeHeadway + 4.4 && ds < closestBlockingDist) {
                     closestBlockingDist = ds;
                     closestBlockingSpeed = otherSpeed;
                 }
@@ -1750,11 +1766,14 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             evaluateCar(other.x, other.z, other.arcDist, other.lateralOffset, other.speed, other.radius);
         }
 
-        if (playerState && typeof playerState.x === 'number' && typeof playerState.z === 'number' && !playerState.isWalking) {
+        // Always evaluate player's car even when player stepped out on foot (prevents rear-ending parked cars!)
+        if (playerState && typeof playerState.x === 'number' && typeof playerState.z === 'number') {
             const pSurf = queryTrackSurface(playerState.x, playerState.z, _playerSurfScratch);
-            const pSpeed = typeof playerState.speed === 'number'
-                ? Math.abs(playerState.speed)
-                : (typeof playerState.vx === 'number' ? Math.hypot(playerState.vx, playerState.vy || 0) : 0.0);
+            const pSpeed = playerState.isWalking
+                ? 0.0
+                : (typeof playerState.speed === 'number'
+                    ? Math.abs(playerState.speed)
+                    : (typeof playerState.vx === 'number' ? Math.hypot(playerState.vx, playerState.vy || 0) : 0.0));
             evaluateCar(
                 playerState.x,
                 playerState.z,
@@ -1763,33 +1782,57 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
                 pSpeed,
                 playerState.radius || CIRCUIT_CONSTANTS.CAR_COLLISION_RADIUS
             );
+            // If walking on/near tarmac away from car, treat pedestrian as a stationary wide-berth hazard too
+            if (playerState.isWalking && typeof playerState.walkerX === 'number' && typeof playerState.walkerZ === 'number') {
+                const wSurf = queryTrackSurface(playerState.walkerX, playerState.walkerZ, _playerSurfScratch);
+                if (Math.abs(wSurf.signedOffset) < CIRCUIT_CONSTANTS.HALF_TRACK_WIDTH + 2.5) {
+                    evaluateCar(playerState.walkerX, playerState.walkerZ, wSurf.arcDist, wSurf.signedOffset, 0.0, 1.45);
+                }
+            }
         }
 
         racer.draftFactor += (maxDraft - racer.draftFactor) * expAlpha(4.5, dt);
 
-        // 2. Overtaking Corridor Commitment (zero erratic left/right weaving!)
+        // Prioritize stationary hazards over moving pack battles so a leading rival never hides a parked car!
+        const nearestThreatHazard = nearestHazardDs < 118.0;
+        if (nearestThreatHazard) {
+            nearestThreatDs = nearestHazardDs;
+            nearestThreatOff = nearestHazardOff;
+            nearestThreatSpd = 0.0;
+        }
+
+        // 2. Overtaking Corridor Commitment (zero erratic weaving; early clean lane-pick around parked hazards!)
         let desiredAbsOffset = baseRacingOff;
-        const marginLimit = 5.45;
-        if (nearestThreatDs < 38.0) {
+        const marginLimit = 5.55;
+        const activeHorizon = nearestThreatHazard ? 118.0 : 38.0;
+        if (nearestThreatDs < activeHorizon) {
             const spaceLeft = nearestThreatOff - (-marginLimit);
             const spaceRight = marginLimit - nearestThreatOff;
+            const minPassClearance = nearestThreatHazard ? 3.25 : 2.65;
             if (racer.passHoldTimer <= 0 || racer.passSide === 0) {
                 // Commit to side with cleaner gap (favor inside line approaching corner!)
                 const sCornerAhead = TRACK_SAMPLES[(surf.sampleIndex + 36) % SAMPLE_COUNT];
                 const insideBias = (sCornerAhead.curvature || 0) > 0.005 ? 0.65 : ((sCornerAhead.curvature || 0) < -0.005 ? -0.65 : 0.0);
                 const dd = nearestThreatOff - racer.lateralOffset;
                 let pickSide;
-                if (Math.abs(dd) > 0.45) {
+                if (!nearestThreatHazard && Math.abs(dd) > 0.45) {
                     pickSide = dd > 0 ? -1 : 1;
-                    if (pickSide < 0 && spaceLeft < 2.65 && spaceRight >= 2.65) pickSide = 1;
-                    if (pickSide > 0 && spaceRight < 2.65 && spaceLeft >= 2.65) pickSide = -1;
+                    if (pickSide < 0 && spaceLeft < minPassClearance && spaceRight >= minPassClearance) pickSide = 1;
+                    if (pickSide > 0 && spaceRight < minPassClearance && spaceLeft >= minPassClearance) pickSide = -1;
+                } else if (nearestThreatHazard) {
+                    // For stationary cars on track, deterministically choose whichever side has wider clear asphalt!
+                    if (spaceLeft >= minPassClearance && spaceRight >= minPassClearance) {
+                        pickSide = (Math.abs(dd) > 1.1) ? (dd > 0 ? -1 : 1) : (spaceLeft >= spaceRight ? -1 : 1);
+                    } else {
+                        pickSide = spaceLeft >= spaceRight ? -1 : 1;
+                    }
                 } else {
                     pickSide = (spaceLeft - insideBias) >= (spaceRight + insideBias) ? -1 : 1;
                 }
                 racer.passSide = pickSide;
-                racer.passHoldTimer = 0.85 + (1.0 - racer.aggression) * 0.45;
+                racer.passHoldTimer = (nearestThreatHazard ? 1.35 : 0.85) + (1.0 - racer.aggression) * 0.45;
             }
-            const passGap = 3.05 + racer.aggression * 0.55;
+            const passGap = nearestThreatHazard ? 3.85 : (3.05 + racer.aggression * 0.55);
             desiredAbsOffset = clamp(nearestThreatOff + racer.passSide * passGap, -marginLimit, marginLimit);
         } else {
             if (racer.passHoldTimer <= 0) racer.passSide = 0;
@@ -1823,7 +1866,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
         }
 
         const targetOffsetDelta = desiredAbsOffset - baseRacingOff;
-        racer.overtakeOffset += (targetOffsetDelta - racer.overtakeOffset) * expAlpha(4.2, dt);
+        const evadeRate = (nearestThreatHazard && nearestThreatDs < 75.0) ? 7.5 : 4.2;
+        racer.overtakeOffset += (targetOffsetDelta - racer.overtakeOffset) * expAlpha(evadeRate, dt);
 
         // 3. Base Curvature Lookahead Speed + Slipstream Tow + Traffic Envelope
         let desiredSpeed = computeLookaheadTargetSpeed(racer, surf.sampleIndex, gripMult, effectiveWetGrip, dirtyAir);
@@ -1840,18 +1884,32 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             desiredSpeed = Math.min(desiredSpeed, 30.0);
         }
 
-        // Traffic braking cap (avoid ramming bumper while waiting to clear lane)
-        if (closestBlockingDist < 12.5) {
+        // Traffic & stationary-hazard kinematic braking cap (slows smoothly to pass cleanly, NEVER deadlocks at 0 m/s!)
+        if (closestBlockingSpeed < 8.5 && closestBlockingDist < 58.0) {
+            const availStopDist = Math.max(0.0, closestBlockingDist - 7.0);
+            const kinematicSafeSpeed = Math.sqrt(Math.max(0.0, closestBlockingSpeed * closestBlockingSpeed + 2.0 * 14.0 * effectiveWetGrip * availStopDist));
+            // Keep maneuver speed (>= 10 m/s if space exists, >= 5 m/s close up) so car steers smoothly around hazard
+            const minPassCreep = closestBlockingDist > 9.5 ? 11.0 : 5.5;
+            desiredSpeed = Math.min(desiredSpeed, Math.max(minPassCreep, kinematicSafeSpeed));
+        } else if (closestBlockingDist < 12.5) {
             const gapRatio = clamp((closestBlockingDist - 5.0) / 7.5, 0.0, 1.0);
             const safeTrafficSpeed = Math.max(0.0, closestBlockingSpeed * (0.74 + 0.26 * gapRatio));
             desiredSpeed = Math.min(desiredSpeed, safeTrafficSpeed);
         }
 
         // 4. Lookahead Steering Point along Circuit Racing Line
-        const lookSamples = clamp(Math.round(9 + racer.speed * 0.34), 9, 32);
+        // When dodging a stationary hazard (especially exiting a corner!), aim directly at absolute
+        // clear corridor `desiredAbsOffset` instead of adding a relative delta to a shifted corner racingOffset!
+        const lookSamples = (nearestThreatHazard && nearestThreatDs < 55.0)
+            ? clamp(Math.round(6 + racer.speed * 0.22), 6, 18)
+            : clamp(Math.round(9 + racer.speed * 0.34), 9, 32);
         const sTarget = TRACK_SAMPLES[(surf.sampleIndex + lookSamples) % SAMPLE_COUNT];
         const targetBaseOff = sTarget.racingOffset + racer.preferredOffset * 0.28;
-        const clampedOffset = clamp(targetBaseOff + racer.overtakeOffset, -5.65, 5.65);
+        let clampedOffset = clamp(targetBaseOff + racer.overtakeOffset, -5.65, 5.65);
+        if (nearestThreatHazard && nearestThreatDs < activeHorizon) {
+            const blendAbs = clamp(1.0 - (nearestThreatDs - 35.0) / 65.0, 0.35, 1.0);
+            clampedOffset = clamp(clampedOffset + (desiredAbsOffset - clampedOffset) * blendAbs, -5.65, 5.65);
+        }
 
         const targetX = sTarget.position.x + sTarget.binormal.x * clampedOffset;
         const targetZ = sTarget.position.z + sTarget.binormal.z * clampedOffset;
@@ -1969,8 +2027,8 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             }
         }
 
-        // Player separation + solid-world barrier & building collision clamping
-        const playerActive = playerState && typeof playerState.x === 'number' && typeof playerState.z === 'number' && !playerState.isWalking;
+        // Player car separation (ALWAYS active even when player stepped out walking — prevents ghost clipping!)
+        const playerActive = playerState && typeof playerState.x === 'number' && typeof playerState.z === 'number';
         const pRad = playerActive ? (playerState.radius || CIRCUIT_CONSTANTS.CAR_COLLISION_RADIUS) : 0;
 
         for (let i = 0; i < activeRacerCount; i++) {
@@ -1987,23 +2045,36 @@ export function createAIRacers(scene, simBus = SimBus, env = null, shaderHooks =
             if (playerActive) {
                 const dx = r.x - playerState.x;
                 const dz = r.z - playerState.z;
-                const minDist = r.radius + pRad;
                 const dSq = dx * dx + dz * dz;
-                if (dSq > 1e-8 && dSq < minDist * minDist) {
-                    const dist = Math.sqrt(dSq);
-                    const nx = dx / dist;
-                    const nz = dz / dist;
-                    const pen = minDist - dist;
-                    r.x += nx * pen;
-                    r.z += nz * pen;
+                // True oriented car-footprint separation (2.30m side-to-side x 4.80m nose-to-tail -> 0 bumper overlap!)
+                if (dSq > 1e-8 && dSq < 28.0) {
                     const rfX = -Math.sin(r.yaw);
                     const rfZ = -Math.cos(r.yaw);
-                    const impactHeadOn = Math.abs(nx * rfX + nz * rfZ);
-                    r.speed *= (impactHeadOn < 0.45 ? 0.982 : 0.90);
-                    // Re-clamp immediately against static walls so player cannot shove AI past Armco!
-                    r.posScratch.x = r.x; r.posScratch.y = r.y; r.posScratch.z = r.z;
-                    resolveObstacleCollision(r.posScratch, r.radius, true, null, _colScratch);
-                    r.x = r.posScratch.x; r.z = r.posScratch.z;
+                    const rrX = -rfZ;
+                    const rrZ = rfX;
+                    const along = dx * rfX + dz * rfZ;
+                    const side = dx * rrX + dz * rrZ;
+                    const minAlong = 4.80;
+                    const minSide = Math.max(2.32, r.radius + pRad - 0.35);
+                    const penAlong = minAlong - Math.abs(along);
+                    const penSide = minSide - Math.abs(side);
+                    if (penAlong > 0.0 && penSide > 0.0) {
+                        if (penSide <= penAlong * 1.35) {
+                            const sgn = side >= 0.0 ? 1.0 : -1.0;
+                            r.x += rrX * sgn * penSide;
+                            r.z += rrZ * sgn * penSide;
+                            r.speed *= 0.985;
+                        } else {
+                            const sgn = along >= 0.0 ? 1.0 : -1.0;
+                            r.x += rfX * sgn * penAlong;
+                            r.z += rfZ * sgn * penAlong;
+                            r.speed *= 0.86;
+                        }
+                        // Re-clamp immediately against static walls so player cannot shove AI past Armco!
+                        r.posScratch.x = r.x; r.posScratch.y = r.y; r.posScratch.z = r.z;
+                        resolveObstacleCollision(r.posScratch, r.radius, true, null, _colScratch);
+                        r.x = r.posScratch.x; r.z = r.posScratch.z;
+                    }
                 }
             }
 
