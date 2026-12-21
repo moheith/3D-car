@@ -4101,46 +4101,118 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     for (let i = 0; i < SPARK_COUNT; i++) sparkInst.setMatrixAt(i, _dummyMat);
     for (let i = 0; i < GRAVEL_COUNT; i++) gravelInst.setMatrixAt(i, _dummyMat);
 
-    // GPU-Wrapped Slanted Dual-Layer Storm Rain Volume (ZERO per-frame CPU loop!)
-    const rainBoxW = 48.0;
-    const rainBoxH = 22.0;
-    const rainBoxD = 48.0;
-    const rainPositions = new Float32Array(RAIN_COUNT * 6);
-    const rainEnds = new Float32Array(RAIN_COUNT * 2);
-    const rainSpeeds = new Float32Array(RAIN_COUNT * 2);
-    const rainThicks = new Float32Array(RAIN_COUNT * 2);
-    for (let i = 0; i < RAIN_COUNT; i++) {
-        const rx = (seededRand(i * 3.1 + 0.7) - 0.5) * rainBoxW;
-        const ry = seededRand(i * 5.7 + 1.3) * rainBoxH;
-        const rz = (seededRand(i * 9.3 + 2.9) - 0.5) * rainBoxD;
-        const isHeroDrop = (i % 4 === 0); // 25% foreground heavier streaks + 75% fine wind-driven sheets
-        const spd = isHeroDrop ? (27.0 + seededRand(i * 11.7) * 8.0) : (20.0 + seededRand(i * 13.1) * 7.0);
-        const thk = isHeroDrop ? (0.78 + seededRand(i * 17.3) * 0.22) : (0.18 + seededRand(i * 19.7) * 0.35);
+    // GPU-Wrapped Volumetric 3D Camera-Aligned Raindrops + Drifting Storm Curtains + Wet Road Water Splashes
+    const MAX_RAIN_DROPS = 11000;
+    const rainBoxW = 54.0;
+    const rainBoxH = 24.0;
+    const rainBoxD = 54.0;
+    const baseDropQuad = new THREE.PlaneGeometry(1.0, 1.0);
+    const rainGeo = new THREE.InstancedBufferGeometry();
+    rainGeo.index = baseDropQuad.index;
+    rainGeo.attributes.position = baseDropQuad.attributes.position;
+    rainGeo.attributes.uv = baseDropQuad.attributes.uv;
 
-        const b6 = i * 6;
-        rainPositions[b6] = rx; rainPositions[b6 + 1] = ry; rainPositions[b6 + 2] = rz;
-        rainPositions[b6 + 3] = rx; rainPositions[b6 + 4] = ry; rainPositions[b6 + 5] = rz;
-        const b2 = i * 2;
-        rainEnds[b2] = 0.0; rainEnds[b2 + 1] = 1.0;
-        rainSpeeds[b2] = spd; rainSpeeds[b2 + 1] = spd;
-        rainThicks[b2] = thk; rainThicks[b2 + 1] = thk;
+    const rainSeedPos = new Float32Array(MAX_RAIN_DROPS * 3);
+    const rainParams = new Float32Array(MAX_RAIN_DROPS * 4);
+    for (let i = 0; i < MAX_RAIN_DROPS; i++) {
+        const isHero = (i % 5 === 0);
+        rainSeedPos[i * 3] = (seededRand(i * 3.1 + 0.7) - 0.5) * rainBoxW;
+        rainSeedPos[i * 3 + 1] = seededRand(i * 5.7 + 1.3) * rainBoxH;
+        rainSeedPos[i * 3 + 2] = (seededRand(i * 9.3 + 2.9) - 0.5) * rainBoxD;
+
+        const spd = isHero ? (22.0 + seededRand(i * 11.7) * 7.5) : (16.5 + seededRand(i * 13.1) * 6.5);
+        const len = isHero ? (0.48 + seededRand(i * 17.3) * 0.28) : (0.28 + seededRand(i * 19.7) * 0.24);
+        const wid = isHero ? (0.0115 + seededRand(i * 23.1) * 0.0055) : (0.0062 + seededRand(i * 29.3) * 0.0040);
+        const phs = seededRand(i * 31.7) * Math.PI * 2.0;
+        rainParams[i * 4] = spd;
+        rainParams[i * 4 + 1] = len;
+        rainParams[i * 4 + 2] = wid;
+        rainParams[i * 4 + 3] = phs;
     }
-    const rainGeo = new THREE.BufferGeometry();
-    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
-    rainGeo.setAttribute('aEnd', new THREE.BufferAttribute(rainEnds, 1));
-    rainGeo.setAttribute('aSpeed', new THREE.BufferAttribute(rainSpeeds, 1));
-    rainGeo.setAttribute('aThickness', new THREE.BufferAttribute(rainThicks, 1));
-    let activeRainCount = RAIN_COUNT;
+    rainGeo.setAttribute('aSeedPos', new THREE.InstancedBufferAttribute(rainSeedPos, 3));
+    rainGeo.setAttribute('aDropParams', new THREE.InstancedBufferAttribute(rainParams, 4));
+    let activeRainCount = 7200;
+    rainGeo.instanceCount = activeRainCount;
+
     const rainMat = (typeof hooks.createGpuRainMaterial === 'function')
         ? hooks.createGpuRainMaterial({ boxW: rainBoxW, boxH: rainBoxH, boxD: rainBoxD })
-        : new THREE.LineBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.48, depthWrite: false });
-    const rainLines = new THREE.LineSegments(rainGeo, rainMat);
-    rainLines.name = 'rainStreaks';
+        : new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.32, depthWrite: false });
+    const rainLines = new THREE.Mesh(rainGeo, rainMat);
+    rainLines.name = 'volumetricRainDrops';
     rainLines.frustumCulled = false;
     rainLines.visible = false;
+    rainLines.renderOrder = 6;
     envGroup.add(rainLines);
 
-    // (Removed flat round puddleSplashRings — wet road realism uses crisp planar specular reflections + fine rain streaks.)
+    // Drifting Volumetric Atmospheric Storm Rain Curtains (44 sweeping distant sheets!)
+    const RAIN_CURTAIN_COUNT = 44;
+    const curtainGeo = new THREE.InstancedBufferGeometry();
+    curtainGeo.index = baseDropQuad.index;
+    curtainGeo.attributes.position = baseDropQuad.attributes.position;
+    curtainGeo.attributes.uv = baseDropQuad.attributes.uv;
+    const curtainData = new Float32Array(RAIN_CURTAIN_COUNT * 4);
+    for (let i = 0; i < RAIN_CURTAIN_COUNT; i++) {
+        const ring = i < 20 ? 0 : 1;
+        curtainData[i * 4] = (i / (ring === 0 ? 20 : 24)) * Math.PI * 2.0 + seededRand(i * 4.3) * 0.35;
+        curtainData[i * 4 + 1] = ring === 0 ? (20.0 + seededRand(i * 7.1) * 14.0) : (40.0 + seededRand(i * 9.7) * 26.0);
+        curtainData[i * 4 + 2] = 7.5 + seededRand(i * 11.3) * 5.0;
+        curtainData[i * 4 + 3] = seededRand(i * 15.9) * Math.PI * 2.0;
+    }
+    curtainGeo.setAttribute('aSheetData', new THREE.InstancedBufferAttribute(curtainData, 4));
+    curtainGeo.instanceCount = RAIN_CURTAIN_COUNT;
+    const rainCurtainMat = (typeof hooks.createRainCurtainMaterial === 'function')
+        ? hooks.createRainCurtainMaterial()
+        : new THREE.MeshBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.08, depthWrite: false });
+    const rainCurtainMesh = new THREE.Mesh(curtainGeo, rainCurtainMat);
+    rainCurtainMesh.name = 'volumetricRainCurtains';
+    rainCurtainMesh.frustumCulled = false;
+    rainCurtainMesh.visible = false;
+    rainCurtainMesh.renderOrder = 5;
+    envGroup.add(rainCurtainMesh);
+
+    // Real-Time 3D Rebounding Water-Crown Micro-Splashes on Wet Asphalt & Kerbs
+    const ROAD_SPLASH_COUNT = 600;
+    const roadSplashGeo = new THREE.InstancedBufferGeometry();
+    roadSplashGeo.index = baseDropQuad.index;
+    roadSplashGeo.attributes.position = baseDropQuad.attributes.position;
+    roadSplashGeo.attributes.uv = baseDropQuad.attributes.uv;
+    const roadSplashAnchors = new Float32Array(ROAD_SPLASH_COUNT * 3);
+    const roadSplashMeta = new Float32Array(ROAD_SPLASH_COUNT * 4);
+    const roadSplashOffsetsX = new Float32Array(ROAD_SPLASH_COUNT);
+    const roadSplashOffsetsZ = new Float32Array(ROAD_SPLASH_COUNT);
+    for (let i = 0; i < ROAD_SPLASH_COUNT; i++) {
+        // Dense near car (4..18m), wider around track (18..34m)
+        const ang = seededRand(i * 5.3 + 0.4) * Math.PI * 2.0;
+        const rad = 2.4 + Math.pow(seededRand(i * 8.7 + 1.1), 0.72) * 28.0;
+        roadSplashOffsetsX[i] = Math.cos(ang) * rad;
+        roadSplashOffsetsZ[i] = Math.sin(ang) * rad;
+        roadSplashAnchors[i * 3] = roadSplashOffsetsX[i];
+        roadSplashAnchors[i * 3 + 1] = 0.02;
+        roadSplashAnchors[i * 3 + 2] = roadSplashOffsetsZ[i];
+        roadSplashMeta[i * 4] = seededRand(i * 11.1);
+        roadSplashMeta[i * 4 + 1] = 2.2 + seededRand(i * 13.7) * 2.4;
+        roadSplashMeta[i * 4 + 2] = 0.075 + seededRand(i * 17.9) * 0.055;
+        roadSplashMeta[i * 4 + 3] = seededRand(i * 21.3);
+    }
+    const roadSplashAnchorAttr = new THREE.InstancedBufferAttribute(roadSplashAnchors, 3);
+    roadSplashAnchorAttr.setUsage(THREE.DynamicDrawUsage);
+    roadSplashGeo.setAttribute('aAnchor', roadSplashAnchorAttr);
+    roadSplashGeo.setAttribute('aSplashMeta', new THREE.InstancedBufferAttribute(roadSplashMeta, 4));
+    roadSplashGeo.instanceCount = ROAD_SPLASH_COUNT;
+    const roadSplashMat = (typeof hooks.createRainSplashMaterial === 'function')
+        ? hooks.createRainSplashMaterial({ isCarSurface: false })
+        : new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.2, depthWrite: false });
+    const roadSplashMesh = new THREE.Mesh(roadSplashGeo, roadSplashMat);
+    roadSplashMesh.name = 'roadRainSplashes';
+    roadSplashMesh.frustumCulled = false;
+    roadSplashMesh.visible = false;
+    roadSplashMesh.renderOrder = 6;
+    envGroup.add(roadSplashMesh);
+    let lastSplashCenterX = 1e9;
+    let lastSplashCenterZ = 1e9;
+    const _nearestFloodIdx = [-1, -1, -1, -1];
+    const _nearestFloodD2 = [1e18, 1e18, 1e18, 1e18];
+
     let lightningTimer = 9.0;
     let lightningFlash = 0.0;
 
@@ -4334,6 +4406,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
 
         const isRaining = preset.rainIntensity > 0.0;
         rainLines.visible = isRaining;
+        rainCurtainMesh.visible = isRaining;
+        roadSplashMesh.visible = isRaining;
         if (!isRaining) lightningFlash = 0.0;
 
         // HDRI PMREM switching with cache
@@ -4471,6 +4545,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         sparkInst,
         gravelInst,
         rainLines,
+        rainCurtainMesh,
+        roadSplashMesh,
         wavingFlagsInst,
         dynSkidInst,
         nightCameraFlashes
@@ -4579,11 +4655,30 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         nightCameraFlashes.visible = (currentWeatherKey === 'night' && !ecoModeActive && currentCrowdDensity > 0.15);
         heliSpotCone.visible = (currentWeatherKey === 'night' && !ecoModeActive);
 
-        const rainScale = clamp(typeof preset.rainScale === 'number' ? preset.rainScale : 1.0, 0.15, 1.0);
-        activeRainCount = Math.max(180, Math.round(RAIN_COUNT * rainScale));
-        if (typeof rainGeo.setDrawRange === 'function') {
-            rainGeo.setDrawRange(0, activeRainCount * 2);
+        const rainQualityKey = typeof preset.rainQuality === 'string' ? preset.rainQuality.toLowerCase() : '';
+        const rainScale = clamp(typeof preset.rainScale === 'number' ? preset.rainScale : 1.0, 0.15, 1.8);
+        if (rainQualityKey === 'ultra') {
+            activeRainCount = MAX_RAIN_DROPS;
+            roadSplashGeo.instanceCount = ROAD_SPLASH_COUNT;
+            curtainGeo.instanceCount = RAIN_CURTAIN_COUNT;
+        } else if (rainQualityKey === 'high') {
+            activeRainCount = 7400;
+            roadSplashGeo.instanceCount = 460;
+            curtainGeo.instanceCount = 36;
+        } else if (rainQualityKey === 'medium') {
+            activeRainCount = 4400;
+            roadSplashGeo.instanceCount = 260;
+            curtainGeo.instanceCount = 24;
+        } else if (rainQualityKey === 'low') {
+            activeRainCount = 2200;
+            roadSplashGeo.instanceCount = 120;
+            curtainGeo.instanceCount = 14;
+        } else {
+            activeRainCount = Math.min(MAX_RAIN_DROPS, Math.max(1200, Math.round(7200 * rainScale)));
+            roadSplashGeo.instanceCount = Math.min(ROAD_SPLASH_COUNT, Math.max(100, Math.round(440 * rainScale)));
+            curtainGeo.instanceCount = Math.min(RAIN_CURTAIN_COUNT, Math.max(12, Math.round(34 * rainScale)));
         }
+        rainGeo.instanceCount = activeRainCount;
     }
 
     // Half-Res Planar Road Reflection Pass (oblique near-plane clip, zero per-frame heap allocation)
@@ -5086,9 +5181,11 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             if (gravelAlive === 0) gravelInst.visible = false;
         }
 
-        // 7. GPU-Wrapped 3-Depth Velocity-Stretched Storm Rain, Headlight Scatter & Sheet Lightning -> Thunder Event
+        // 7. Volumetric 3D Raindrops, Storm Curtains, Wet Road Impact Splashes & Sheet Lightning
         if (currentWeatherPreset.rainIntensity > 0.0) {
             rainLines.visible = true;
+            rainCurtainMesh.visible = true;
+            roadSplashMesh.visible = true;
             if (rainMat.uniforms) {
                 rainMat.uniforms.uFocusPos.value.copy(_focusVec);
                 rainMat.uniforms.uRainIntensity.value = currentWeatherPreset.rainIntensity;
@@ -5103,6 +5200,37 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                     if (hlOn) {
                         rainMat.uniforms.uHeadlightOrigin.value.set(simContext.headlightOrigin.x, simContext.headlightOrigin.y, simContext.headlightOrigin.z);
                         rainMat.uniforms.uHeadlightDir.value.set(simContext.headlightDir.x, simContext.headlightDir.y, simContext.headlightDir.z);
+                    }
+                }
+                // Bind 4 nearest trackside floodlight pole tops so raindrops shimmer silver under every stadium tower!
+                if (rainMat.uniforms.uFloodPos0 && floodPositions.length > 0) {
+                    _nearestFloodIdx[0] = _nearestFloodIdx[1] = _nearestFloodIdx[2] = _nearestFloodIdx[3] = -1;
+                    _nearestFloodD2[0] = _nearestFloodD2[1] = _nearestFloodD2[2] = _nearestFloodD2[3] = 1e18;
+                    for (let fi = 0; fi < floodPositions.length; fi++) {
+                        const fp = floodPositions[fi];
+                        const dx = fp.x - _focusVec.x;
+                        const dz = fp.z - _focusVec.z;
+                        const d2 = dx * dx + dz * dz;
+                        if (d2 < _nearestFloodD2[3]) {
+                            let slot = 3;
+                            while (slot > 0 && d2 < _nearestFloodD2[slot - 1]) {
+                                _nearestFloodD2[slot] = _nearestFloodD2[slot - 1];
+                                _nearestFloodIdx[slot] = _nearestFloodIdx[slot - 1];
+                                slot--;
+                            }
+                            _nearestFloodD2[slot] = d2;
+                            _nearestFloodIdx[slot] = fi;
+                        }
+                    }
+                    const fUnis = [rainMat.uniforms.uFloodPos0, rainMat.uniforms.uFloodPos1, rainMat.uniforms.uFloodPos2, rainMat.uniforms.uFloodPos3];
+                    for (let k = 0; k < 4; k++) {
+                        const idx = _nearestFloodIdx[k];
+                        if (idx >= 0) {
+                            const fp = floodPositions[idx];
+                            fUnis[k].value.set(fp.x + fp.inwardDirX * 2.2, fp.y + 15.8, fp.z + fp.inwardDirZ * 2.2);
+                        } else {
+                            fUnis[k].value.set(0, -500, 0);
+                        }
                     }
                 }
                 if (rainMat.uniforms.uCarInvMatrix && rainMat.uniforms.uHasCarBox) {
@@ -5128,6 +5256,29 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                     lightningFlash = Math.max(0.0, lightningFlash - safeDt * 1.85);
                 }
                 rainMat.uniforms.uLightningFlash.value = lightningFlash;
+                if (rainCurtainMat.uniforms) {
+                    rainCurtainMat.uniforms.uFocusPos.value.copy(_focusVec);
+                    rainCurtainMat.uniforms.uRainIntensity.value = currentWeatherPreset.rainIntensity;
+                    rainCurtainMat.uniforms.uLightningFlash.value = lightningFlash;
+                }
+                if (roadSplashMat.uniforms) {
+                    roadSplashMat.uniforms.uRainIntensity.value = currentWeatherPreset.rainIntensity;
+                }
+                // Re-snap road water splash anchors to terrain height only when car moves > 6.5m!
+                const sdx = _focusVec.x - lastSplashCenterX;
+                const sdz = _focusVec.z - lastSplashCenterZ;
+                if (sdx * sdx + sdz * sdz > 42.0) {
+                    lastSplashCenterX = _focusVec.x;
+                    lastSplashCenterZ = _focusVec.z;
+                    for (let si = 0; si < ROAD_SPLASH_COUNT; si++) {
+                        const sx = _focusVec.x + roadSplashOffsetsX[si];
+                        const sz = _focusVec.z + roadSplashOffsetsZ[si];
+                        roadSplashAnchors[si * 3] = sx;
+                        roadSplashAnchors[si * 3 + 1] = getTerrainHeight(sx, sz) + 0.022;
+                        roadSplashAnchors[si * 3 + 2] = sz;
+                    }
+                    roadSplashAnchorAttr.needsUpdate = true;
+                }
                 if (scene.fog) {
                     scene.fog.color.setHex(currentWeatherPreset.fogColor);
                     if (lightningFlash > 0.01) {
@@ -5139,6 +5290,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             }
         } else {
             rainLines.visible = false;
+            rainCurtainMesh.visible = false;
+            roadSplashMesh.visible = false;
             lightningFlash = 0.0;
         }
     }

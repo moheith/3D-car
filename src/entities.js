@@ -459,6 +459,10 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
     let rearViewMirrorGlass = null;
     let leftWingMirrorGlass = null;
     let rightWingMirrorGlass = null;
+    let carGlassMesh = null;
+    let carRainSplashMesh = null;
+    let carRainSplashMat = null;
+    let lastWiperActive = false;
 
     const matGrill = new THREE.MeshStandardMaterial({
         name: 'ApexGrill',
@@ -1204,6 +1208,91 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         rightWingMirrorGlass = buildMirrorMesh('rightWingMirrorGlass', buckets.right, matMirrorRight);
     }
 
+    function buildCarRainSplashes() {
+        if (carRainSplashMesh && carRainSplashMesh.parent) {
+            carRainSplashMesh.parent.remove(carRainSplashMesh);
+            carRainSplashMesh.geometry.dispose();
+        }
+        if (typeof hooks.createRainSplashMaterial !== 'function') return;
+
+        // Place 300 real 3D micro-splash impact sites across exact Ferrari exterior panels:
+        // Front hood, front fenders, BOTH exterior wing mirror caps, windshield header & rear decklid!
+        const COUNT = 300;
+        const baseQ = new THREE.PlaneGeometry(1.0, 1.0);
+        const geo = new THREE.InstancedBufferGeometry();
+        geo.index = baseQ.index;
+        geo.attributes.position = baseQ.attributes.position;
+        geo.attributes.uv = baseQ.attributes.uv;
+
+        const anchors = new Float32Array(COUNT * 3);
+        const meta = new Float32Array(COUNT * 4);
+        let seed = 98761;
+        const rnd = () => {
+            seed = (seed * 1664525 + 1013904223) >>> 0;
+            return seed / 4294967296;
+        };
+
+        for (let i = 0; i < COUNT; i++) {
+            let x = 0, y = 0.72, z = -1.4;
+            let sz = 0.036 + rnd() * 0.024;
+            if (i < 130) {
+                // Front hood (visible right through cockpit windshield & hood cam!)
+                const tz = rnd();
+                z = -1.94 + tz * 0.92; // -1.94 (nose) -> -1.02 (cowl)
+                const halfW = 0.56 + tz * 0.18;
+                x = (rnd() * 2.0 - 1.0) * halfW;
+                // Hood height slopes up smoothly from 0.57m at nose to 0.78m at windshield cowl
+                y = 0.58 + tz * 0.205 - (x * x) * 0.095;
+            } else if (i < 190) {
+                // Left & right sculpted front fenders (visible over dash & in chase view!)
+                const side = (i % 2 === 0) ? -1 : 1;
+                const tz = rnd();
+                z = -1.82 + tz * 0.88;
+                x = side * (0.68 + rnd() * 0.24);
+                y = 0.70 + Math.sin(tz * Math.PI) * 0.11 + tz * 0.05;
+            } else if (i < 224) {
+                // Left & right exterior wing mirror housings (exact measured bounds!)
+                const side = (i % 2 === 0) ? -1 : 1;
+                x = side * (0.96 + rnd() * 0.15);
+                y = 0.916 + rnd() * 0.010;
+                z = -0.455 + rnd() * 0.075;
+                sz = 0.024 + rnd() * 0.016;
+            } else {
+                // Rear engine decklid & rear haunches (spectacular in chase/orbit views!)
+                const tz = rnd();
+                z = 0.72 + tz * 1.32;
+                x = (rnd() * 2.0 - 1.0) * (0.86 - tz * 0.10);
+                y = 0.94 - tz * 0.13 - Math.max(0, Math.abs(x) - 0.55) * 0.16;
+            }
+            anchors[i * 3] = x;
+            anchors[i * 3 + 1] = y;
+            anchors[i * 3 + 2] = z;
+            meta[i * 4] = rnd();
+            meta[i * 4 + 1] = 2.6 + rnd() * 2.8;
+            meta[i * 4 + 2] = sz;
+            meta[i * 4 + 3] = rnd();
+        }
+
+        geo.setAttribute('aAnchor', new THREE.InstancedBufferAttribute(anchors, 3));
+        geo.setAttribute('aSplashMeta', new THREE.InstancedBufferAttribute(meta, 4));
+        geo.instanceCount = COUNT;
+
+        carRainSplashMat = hooks.createRainSplashMaterial({ isCarSurface: true });
+        carRainSplashMesh = new THREE.Mesh(geo, carRainSplashMat);
+        carRainSplashMesh.name = 'carBodyRainSplashes';
+        carRainSplashMesh.frustumCulled = false;
+        carRainSplashMesh.visible = false;
+        carRainSplashMesh.renderOrder = 7;
+        carChassis.add(carRainSplashMesh);
+    }
+
+    function setWindshieldRainTexture(tex) {
+        if (matGlass && matGlass.userData) {
+            if (matGlass.userData.tWindshieldDrops) matGlass.userData.tWindshieldDrops.value = tex || null;
+            if (matGlass.userData.uHasDropMap) matGlass.userData.uHasDropMap.value = tex ? 1.0 : 0.0;
+        }
+    }
+
     function setMirrorTexture(tex, active = true) {
         for (let i = 0; i < mirrorMaterials.length; i++) {
             const m = mirrorMaterials[i];
@@ -1233,6 +1322,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
             node.material = matYellowEmblem;
         } else if (name === 'glass') {
             node.material = matGlass;
+            carGlassMesh = node;
         } else if (RIM_MESH_NAMES.has(name)) {
             node.material = matRim;
         } else if (TIRE_MESH_NAMES.has(name)) {
@@ -1352,7 +1442,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
                 if (!node.isMesh || !node.visible || !node.geometry || Array.isArray(node.material)) return;
                 if (isUnderSteering(node)) return;
                 const nm = node.name || '';
-                if (nm === 'body' || nm === 'interior_light' || HEADLIGHT_MESH_NAMES.has(nm) || TAILLIGHT_MESH_NAMES.has(nm) || BRAKELIGHT_MESH_NAMES.has(nm)) return;
+                if (nm === 'body' || nm === 'interior_light' || nm === 'glass' || HEADLIGHT_MESH_NAMES.has(nm) || TAILLIGHT_MESH_NAMES.has(nm) || BRAKELIGHT_MESH_NAMES.has(nm)) return;
                 const key = `${node.material.uuid}_${node.castShadow ? 1 : 0}_${node.receiveShadow ? 1 : 0}`;
                 if (!buckets.has(key)) buckets.set(key, { mat: node.material, cast: node.castShadow, recv: node.receiveShadow, nodes: [] });
                 buckets.get(key).nodes.push(node);
@@ -1390,9 +1480,10 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
             // Keep individual meshes intact if any geometry attribute cannot merge cleanly
         }
 
-        // Mount live triple-screen analog+digital cockpit cluster & articulated AeroTwin wipers
+        // Mount live triple-screen analog+digital cockpit cluster, articulated AeroTwin wipers & body rain splashes
         buildCockpitCluster();
         buildArticulatedWipers();
+        buildCarRainSplashes();
     }
 
     /**
@@ -1566,8 +1657,17 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         }
 
         // Articulated twin windshield wipers (auto in Rain or manual KeyV) + glass droplet clearing uniforms
-        const rainActive = Boolean(WEATHER_PRESETS[weatherKey] && WEATHER_PRESETS[weatherKey].rainIntensity > 0.05);
+        const rainIntensity = (WEATHER_PRESETS[weatherKey] && typeof WEATHER_PRESETS[weatherKey].rainIntensity === 'number')
+            ? WEATHER_PRESETS[weatherKey].rainIntensity
+            : 0.0;
+        const rainActive = rainIntensity > 0.05;
         const wipersWanted = wiperMode === 'on' || (wiperMode === 'auto' && rainActive);
+        lastWiperActive = Boolean(wipersWanted || wiperSweep > 0.01);
+        if (carRainSplashMesh && carRainSplashMat && carRainSplashMat.uniforms) {
+            carRainSplashMesh.visible = rainActive;
+            carRainSplashMat.uniforms.uRainIntensity.value = rainIntensity;
+            carRainSplashMat.uniforms.uSpeedNorm.value = clamp(Math.abs(speedKmh) / 180.0, 0.0, 1.4);
+        }
         if (wiperPivotL && wiperPivotR) {
             const minAng = 1.36; // ~78 deg (top of sweep)
             const maxAng = 3.08; // ~176.5 deg (parked sleekly along cowl)
@@ -1675,7 +1775,9 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         setHeadlightsOn,
         setWipersMode,
         toggleWipers,
-        getWipersState: () => ({ mode: wiperMode, sweep: wiperSweep }),
+        getWipersState: () => ({ mode: wiperMode, sweep: wiperSweep, active: lastWiperActive, dir: wiperDir }),
+        getGlassMesh: () => carGlassMesh,
+        setWindshieldRainTexture,
         setReflectionMap,
         setMirrorTexture,
         getMirrorMeshes: () => ({

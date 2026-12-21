@@ -30,6 +30,7 @@ import {
     persistSettings
 } from './app/settings.js';
 import { createCameraRig } from './app/camera.js';
+import { createWindshieldRainSystem } from './rain/windshield-rain.js';
 import { createShaderSystem } from './shaders.js';
 import { createEnvironment } from './environment.js';
 import { createPlayerCarEntity, CAR_PAINT_PRESETS } from './entities.js';
@@ -145,9 +146,11 @@ export async function init() {
 
     let lastSceneCalls = 0;
     let lastSceneTriangles = 0;
-    scene.onAfterRender = () => {
-        lastSceneCalls = renderer.info.render.calls;
-        lastSceneTriangles = renderer.info.render.triangles;
+    scene.onAfterRender = (r, s, activeCam) => {
+        if (activeCam === camera && (activeCam.layers.mask & 1) !== 0) {
+            lastSceneCalls = renderer.info.render.calls;
+            lastSceneTriangles = renderer.info.render.triangles;
+        }
     };
 
     const computeEffectiveDpr = (settings) => {
@@ -360,6 +363,14 @@ export async function init() {
     carEntity = createPlayerCarEntity(SimBus, shaderSystem);
     await carEntity.load('assets/models/apex_gt_master.glb');
     scene.add(carEntity.carRoot);
+
+    const windshieldRain = createWindshieldRainSystem(renderer);
+    if (carEntity && typeof carEntity.setWindshieldRainTexture === 'function') {
+        carEntity.setWindshieldRainTexture(windshieldRain.texture);
+    }
+    if (post && typeof post.setWindshieldGlassMesh === 'function' && carEntity && typeof carEntity.getGlassMesh === 'function') {
+        post.setWindshieldGlassMesh(carEntity.getGlassMesh());
+    }
 
     hud.setLoadingProgress(0.60, 'Assembling 3.9L Twin-Turbo V8 & Frunk Bay...');
     engineBay = createEngineBaySystem(carEntity, SimBus, shaderSystem);
@@ -620,6 +631,9 @@ export async function init() {
         }
         if (carEntity && typeof carEntity.setQuality === 'function') {
             carEntity.setQuality(activeSettings);
+        }
+        if (windshieldRain && typeof windshieldRain.setQuality === 'function') {
+            windshieldRain.setQuality(activeSettings.rainQuality || (activeSettings.tier === 'overdrive' ? 'ultra' : 'high'));
         }
         ensureCubeReflectionProbe(activeSettings.realtimeReflections);
         ensureMirrorRenderTarget(resolveMirrorQuality(activeSettings));
@@ -1301,6 +1315,23 @@ export async function init() {
         }
         carEntity.updateVisuals(dt, physics.state, isSliding, _carSimState);
         engineBay.update(dt, physics.state.rpm, physics.state.throttle);
+
+        // 3B. Driveclub Persistent Windshield Water Physics & GPU Normal/Mist FBO
+        const curWeatherPreset = WEATHER_PRESETS[busState.weather] || WEATHER_PRESETS.day;
+        if (windshieldRain && typeof windshieldRain.update === 'function') {
+            const rInt = curWeatherPreset.rainIntensity || 0.0;
+            const ws = carEntity.getWipersState ? carEntity.getWipersState() : { sweep: 0, active: false, dir: 1 };
+            if (rInt > 0.01 || ws.active) {
+                windshieldRain.update(dt, {
+                    rainIntensity: rInt,
+                    speedKmh: physics.state.speedKmh || 0,
+                    latG: physics.state.latG || 0,
+                    wiperSweep: ws.sweep || 0,
+                    wiperActive: Boolean(ws.active),
+                    wiperDir: ws.dir || 1.0
+                });
+            }
+        }
 
         // 4. Camera Update
         updateCamera(dt, totalTimeSec, playerMode);

@@ -210,6 +210,86 @@ export function createShaderSystem(simBus = SimBus) {
         const renderPass = new RenderPass(scene, camera);
         composer.addPass(renderPass);
 
+        // Driveclub-style live scene refraction pass for the 3D car windshield during Rain:
+        // Copies RenderPass HDR buffer -> draws ONLY layer-2 carGlassMesh over the live depth buffer!
+        let windshieldGlassMesh = null;
+        let sceneCopyRT = new THREE.WebGLRenderTarget(
+            Math.max(1, Math.round(width * pixelRatio * 0.65)),
+            Math.max(1, Math.round(height * pixelRatio * 0.65)),
+            {
+                type: THREE.HalfFloatType,
+                minFilter: THREE.LinearFilter,
+                magFilter: THREE.LinearFilter,
+                depthBuffer: false,
+                stencilBuffer: false,
+                generateMipmaps: false
+            }
+        );
+        sceneCopyRT.texture.name = 'ApexWindshieldBackdropCopy';
+        const copyCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+        const copyScene = new THREE.Scene();
+        const copyMat = new THREE.ShaderMaterial({
+            uniforms: { tDiffuse: { value: null } },
+            vertexShader: /* glsl */`
+                varying vec2 vUv;
+                void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+            `,
+            fragmentShader: /* glsl */`
+                uniform sampler2D tDiffuse;
+                varying vec2 vUv;
+                void main() { gl_FragColor = texture2D(tDiffuse, vUv); }
+            `,
+            depthTest: false,
+            depthWrite: false
+        });
+        copyScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), copyMat));
+
+        const windshieldPass = {
+            enabled: false,
+            needsSwap: false,
+            renderToScreen: false,
+            setSize(rw, rh) {
+                const cw = Math.max(1, Math.round(rw * 0.65));
+                const ch = Math.max(1, Math.round(rh * 0.65));
+                if (sceneCopyRT && (sceneCopyRT.width !== cw || sceneCopyRT.height !== ch)) {
+                    sceneCopyRT.setSize(cw, ch);
+                }
+            },
+            render(r, writeBuffer, readBuffer) {
+                if (!windshieldGlassMesh || !readBuffer || !readBuffer.texture) return;
+                const mat = windshieldGlassMesh.material;
+                if (!mat || !mat.userData || !mat.userData.tScene) return;
+
+                const prevAutoClear = r.autoClear;
+                const prevBg = scene.background;
+                r.autoClear = false;
+
+                // 1. Copy opaque world + interior + volumetric rain into backdrop refraction texture (~0.04ms)
+                copyMat.uniforms.tDiffuse.value = readBuffer.texture;
+                r.setRenderTarget(sceneCopyRT);
+                r.render(copyScene, copyCam);
+
+                // 2. Render ONLY the 3D carGlassMesh (layer 2) onto readBuffer preserving scene depth!
+                mat.userData.tScene.value = sceneCopyRT.texture;
+                if (mat.userData.uResolution) {
+                    mat.userData.uResolution.value.set(readBuffer.width, readBuffer.height);
+                }
+                scene.background = null;
+                r.setRenderTarget(readBuffer);
+                camera.layers.set(2);
+                r.render(scene, camera);
+                camera.layers.set(0);
+
+                scene.background = prevBg;
+                r.autoClear = prevAutoClear;
+            },
+            dispose() {
+                if (sceneCopyRT) sceneCopyRT.dispose();
+                copyMat.dispose();
+            }
+        };
+        composer.addPass(windshieldPass);
+
         // Crisp selective bloom at HALF resolution (cuts 11-pass bloom fillrate by 75% with identical soft glow!)
         const bloomPass = new UnrealBloomPass(
             new THREE.Vector2(Math.max(1, Math.round(width * 0.5)), Math.max(1, Math.round(height * 0.5))),
@@ -363,9 +443,33 @@ export function createShaderSystem(simBus = SimBus) {
             }
 
             if (postMode === 'direct') {
+                if (windshieldGlassMesh) {
+                    windshieldGlassMesh.layers.set(0);
+                    if (windshieldGlassMesh.material?.userData?.uRefractActive) {
+                        windshieldGlassMesh.material.userData.uRefractActive.value = 0.0;
+                    }
+                }
                 renderer.render(scene, camera);
                 return;
             }
+
+            const doGlassRefract = Boolean(
+                windshieldGlassMesh &&
+                sharedUniforms.uWetness.value > 0.44 &&
+                windshieldGlassMesh.material &&
+                windshieldGlassMesh.material.userData &&
+                windshieldGlassMesh.material.userData.tScene
+            );
+            if (doGlassRefract) {
+                windshieldGlassMesh.layers.set(2);
+                windshieldGlassMesh.material.userData.uRefractActive.value = 1.0;
+            } else if (windshieldGlassMesh) {
+                windshieldGlassMesh.layers.set(0);
+                if (windshieldGlassMesh.material?.userData?.uRefractActive) {
+                    windshieldGlassMesh.material.userData.uRefractActive.value = 0.0;
+                }
+            }
+            windshieldPass.enabled = doGlassRefract;
 
             speedPass.uniforms.uSpeedNorm.value = smoothSpeedNorm;
             speedPass.uniforms.uStreakAmount.value = smoothStreak;
@@ -380,6 +484,10 @@ export function createShaderSystem(simBus = SimBus) {
             }
 
             composer.render(safeDt);
+
+            if (windshieldGlassMesh) {
+                windshieldGlassMesh.layers.set(0);
+            }
         }
 
         function dispose() {
@@ -405,6 +513,9 @@ export function createShaderSystem(simBus = SimBus) {
             render,
             setWeather,
             setQuality,
+            setWindshieldGlassMesh: (mesh) => {
+                windshieldGlassMesh = mesh || null;
+            },
             getPostMode: () => postMode,
             dispose
         };
@@ -639,6 +750,12 @@ export function createShaderSystem(simBus = SimBus) {
         const uWiperSweep = { value: 0.0 };
         const uWiperActive = { value: 0.0 };
         const uWiperDir = { value: 1.0 };
+        const tScene = { value: null };
+        const tWindshieldDrops = { value: null };
+        const uHasDropMap = { value: 0.0 };
+        const uRefractActive = { value: 0.0 };
+        const uResolution = { value: new THREE.Vector2(1440, 900) };
+
         mat.userData.uTime = sharedUniforms.uTime;
         mat.userData.uWetness = sharedUniforms.uWetness;
         mat.userData.uWindStrength = sharedUniforms.uWindStrength;
@@ -649,9 +766,14 @@ export function createShaderSystem(simBus = SimBus) {
         mat.userData.uWiperSweep = uWiperSweep;
         mat.userData.uWiperActive = uWiperActive;
         mat.userData.uWiperDir = uWiperDir;
-        mat.userData.shaderKey = 'apex_car_glass_v4';
+        mat.userData.tScene = tScene;
+        mat.userData.tWindshieldDrops = tWindshieldDrops;
+        mat.userData.uHasDropMap = uHasDropMap;
+        mat.userData.uRefractActive = uRefractActive;
+        mat.userData.uResolution = uResolution;
+        mat.userData.shaderKey = 'apex_car_glass_v5';
 
-        mat.customProgramCacheKey = () => 'apex_car_glass_v4';
+        mat.customProgramCacheKey = () => 'apex_car_glass_v5';
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
@@ -663,6 +785,11 @@ export function createShaderSystem(simBus = SimBus) {
             shader.uniforms.uWiperSweep = uWiperSweep;
             shader.uniforms.uWiperActive = uWiperActive;
             shader.uniforms.uWiperDir = uWiperDir;
+            shader.uniforms.tScene = tScene;
+            shader.uniforms.tWindshieldDrops = tWindshieldDrops;
+            shader.uniforms.uHasDropMap = uHasDropMap;
+            shader.uniforms.uRefractActive = uRefractActive;
+            shader.uniforms.uResolution = uResolution;
 
             shader.vertexShader = shader.vertexShader
                 .replace(
@@ -703,6 +830,11 @@ export function createShaderSystem(simBus = SimBus) {
                     uniform float uWiperSweep;
                     uniform float uWiperActive;
                     uniform float uWiperDir;
+                    uniform sampler2D tScene;
+                    uniform sampler2D tWindshieldDrops;
+                    uniform float uHasDropMap;
+                    uniform float uRefractActive;
+                    uniform vec2 uResolution;
                     varying vec3 vGlassLocalPos;
                     varying vec3 vGlassChassisPos;
                     varying vec3 vGlassWorldNormal;
@@ -723,77 +855,71 @@ export function createShaderSystem(simBus = SimBus) {
                     vec3 polarCyan = vec3(0.06, 0.24, 0.36);
                     vec3 polarIndigo = vec3(0.24, 0.16, 0.48);
                     vec3 polarTint = mix(polarCyan, polarIndigo, smoothstep(0.15, 0.90, glassFresnel));
-                    float extTintAmt = mix(0.32 + glassFresnel * 0.56, 0.06 + glassFresnel * 0.18, uCockpitView);
+                    float extTintAmt = mix(0.32 + glassFresnel * 0.56, 0.05 + glassFresnel * 0.16, uCockpitView);
                     diffuseColor.rgb = mix(diffuseColor.rgb, polarTint, extTintAmt);
                     float extAlpha = clamp(diffuseColor.a * mix(0.76, 1.48, glassFresnel), 0.18, 0.84);
-                    float cockpitAlpha = clamp(diffuseColor.a * mix(0.24, 0.62, glassFresnel), 0.04, 0.22);
+                    float cockpitAlpha = clamp(diffuseColor.a * mix(0.20, 0.56, glassFresnel), 0.03, 0.18);
                     diffuseColor.a = mix(extAlpha, cockpitAlpha, uCockpitView);
 
-                    #ifdef USE_CLEARCOAT
+                    vec2 gDropNormal = vec2(0.0);
+                    float gDropThick = 0.0;
+                    float gMistFilm = 0.0;
+
                     if (uWetness > 0.44) {
-                        // Dual-layer curved windscreen rainwater + physically swept twin-wiper clearing arc!
                         float wetGlass = clamp((uWetness - 0.44) / 0.56, 0.0, 1.0);
-                        float wiperClear = 1.0;
-                        float wiperEdgeBead = 0.0;
-                        if (uWiperActive > 0.5 && vGlassChassisPos.z < -0.26 && vGlassChassisPos.z > -1.20 && vGlassChassisPos.y > 0.78) {
-                            // Project fragment onto windshield wiper plane matching entities.js (pivot base y=0.822, z=-1.118)
+                        bool onWindshield = (vGlassChassisPos.z < -0.22 && vGlassChassisPos.z > -1.24 && vGlassChassisPos.y > 0.74);
+
+                        if (onWindshield && uHasDropMap > 0.5) {
+                            // Sample Driveclub GPU persistent droplet normal/thickness/mist FBO (full cowl-to-roof UV!)
                             float wx = vGlassChassisPos.x;
                             float wy = (vGlassChassisPos.y - 0.822) * 0.401 + (vGlassChassisPos.z + 1.118) * 0.916;
-                            float minAng = 1.36; // ~78 deg (top of sweep)
-                            float maxAng = 3.08; // ~176.5 deg (parked low along cowl)
-                            for (int wi = 0; wi < 2; wi++) {
-                                vec2 piv = (wi == 0) ? vec2(-0.02, -0.02) : vec2(0.54, -0.02);
-                                float rMax = (wi == 0) ? 0.635 : 0.575;
-                                vec2 dv = vec2(wx, wy) - piv;
-                                float rr = length(dv);
-                                if (rr > 0.08 && rr < rMax + 0.03) {
-                                    float ang = atan(dv.y, dv.x);
-                                    if (ang >= minAng - 0.06 && ang <= maxAng + 0.06) {
-                                        float fragFrac = clamp((maxAng - ang) / (maxAng - minAng), 0.0, 1.0);
-                                        float inArc = smoothstep(0.08, 0.12, rr) * (1.0 - smoothstep(rMax - 0.015, rMax + 0.008, rr));
-                                        // How long ago the blade crossed fragFrac (0 = just wiped crystal clear, 1 = regrown)
-                                        float age = (uWiperDir > 0.0)
-                                            ? ((fragFrac <= uWiperSweep) ? (uWiperSweep - fragFrac) : (1.0 + uWiperSweep - fragFrac))
-                                            : ((fragFrac >= uWiperSweep) ? (fragFrac - uWiperSweep) : (1.0 + fragFrac - uWiperSweep));
-                                        float clearAmt = mix(0.06, 0.58, smoothstep(0.0, 1.35, age));
-                                        wiperClear = min(wiperClear, mix(1.0, clearAmt, inArc));
-                                        // Subtle wet water ridge pushed along the outer rim of the wiped arc
-                                        float rim = exp(-pow((rr - rMax) / 0.012, 2.0));
-                                        wiperEdgeBead = max(wiperEdgeBead, rim * 0.24);
-                                    }
+                            vec2 wUv = clamp(vec2((wx + 0.74) / 1.48, (wy + 0.04) / 0.96), vec2(0.002), vec2(0.998));
+                            vec4 dSample = texture2D(tWindshieldDrops, wUv);
+                            gDropNormal = dSample.rg * wetGlass;
+                            gDropThick = clamp(dSample.b * wetGlass, 0.0, 1.35);
+                            gMistFilm = clamp(dSample.a * wetGlass, 0.0, 1.0);
+
+                            // Fine pinpoint dew/micro-bead sparkle on unwiped wet film (aspect-compensated for raked glass!)
+                            if (gMistFilm > 0.08) {
+                                vec2 mUv = wUv * vec2(175.0, 56.0);
+                                vec2 mId = floor(mUv);
+                                vec2 mF = fract(mUv) - 0.5;
+                                vec2 mR = hash22Glass(mId + 19.3);
+                                if (mR.x > 0.44) {
+                                    vec2 mOff = mF - (mR - 0.5) * 0.46;
+                                    float mRad = 0.13 + 0.11 * fract(mR.y * 17.1);
+                                    float mLen = length(mOff);
+                                    float mM = smoothstep(mRad, mRad * 0.20, mLen) * gMistFilm;
+                                    gDropNormal += (mOff / max(mRad, 0.001)) * mM * 0.36;
+                                    gDropThick = max(gDropThick, mM * 0.42);
                                 }
                             }
-                        }
-                        float effWet = wetGlass * wiperClear;
-                        vec2 gGrad = vec2(0.0);
-                        float gGlint = 0.0;
-                        for (int gl = 0; gl < 2; gl++) {
-                            float fgl = float(gl);
-                            float gx = (gl == 0) ? 18.0 : 42.0;
-                            float gy = (gl == 0) ? 11.0 : 30.0;
-                            float speedY = (gl == 0 ? 0.58 : 0.06) + uWindStrength * (gl == 0 ? 0.92 : 0.08);
-                            vec2 gUv = vec2(vGlassLocalPos.x * gx, (vGlassLocalPos.z * 1.1 + vGlassLocalPos.y * 0.9) * gy - uTime * speedY);
-                            vec2 gId = floor(gUv);
-                            vec2 gF = fract(gUv) - 0.5;
-                            vec2 gRnd = hash22Glass(gId + fgl * 29.1);
-                            if (gRnd.x < 0.25) continue;
-                            float wob = sin(gUv.y * 3.0 + gRnd.y * 6.28) * 0.09;
-                            vec2 gOff = vec2(gF.x - (gRnd.x - 0.5) * 0.44 - wob, (gF.y - (gRnd.y - 0.5) * 0.35) * (gl == 0 ? 1.55 : 1.0));
-                            float gRad = (gl == 0 ? 0.145 : 0.11) + 0.08 * fract(gRnd.x * 19.7);
-                            float gLen = length(gOff);
-                            float gMask = smoothstep(gRad, gRad * 0.20, gLen);
-                            gGrad += (gOff / max(gRad, 0.001)) * gMask * (gl == 0 ? 1.0 : 0.62);
-                            if (gl == 0 && gF.y < (gRnd.y - 0.5) * 0.35) {
-                                float tMask = smoothstep(gRad * 0.48, gRad * 0.08, abs(gOff.x)) * smoothstep(-0.5, 0.1, gF.y);
-                                gGrad += vec2(gOff.x * 1.8, 0.12) * tMask * 0.34;
+                        } else {
+                            // Side windows & rear decklid glass: aerodynamic wind-sheared beads
+                            vec2 gGrad = vec2(0.0);
+                            float gMaskMax = 0.0;
+                            for (int gl = 0; gl < 2; gl++) {
+                                float fgl = float(gl);
+                                vec2 gUv = vec2((vGlassLocalPos.z * 26.0 - uTime * (0.45 + uWindStrength * 0.95)), vGlassLocalPos.y * (18.0 + fgl * 18.0) + uTime * 0.22);
+                                vec2 gId = floor(gUv);
+                                vec2 gF = fract(gUv) - 0.5;
+                                vec2 gRnd = hash22Glass(gId + fgl * 29.1);
+                                if (gRnd.x < 0.34) continue;
+                                vec2 gOff = vec2((gF.x - (gRnd.x - 0.5) * 0.45) * 1.4, gF.y - (gRnd.y - 0.5) * 0.45);
+                                float gRad = (gl == 0 ? 0.16 : 0.11) + 0.08 * fract(gRnd.x * 19.7);
+                                float gM = smoothstep(gRad, gRad * 0.20, length(gOff));
+                                gGrad += (gOff / max(gRad, 0.001)) * gM * (gl == 0 ? 0.85 : 0.50);
+                                gMaskMax = max(gMaskMax, gM);
                             }
-                            float gCrescent = pow(max(0.0, dot(gOff / max(gLen, 0.001), normalize(vec2(-0.35, -0.94)))), 2.5);
-                            gGlint += gMask * gCrescent * smoothstep(gRad * 0.25, gRad * 0.85, gLen) * (gl == 0 ? 0.14 : 0.08);
+                            gDropNormal = gGrad * wetGlass;
+                            gDropThick = gMaskMax * wetGlass * 0.72;
+                            gMistFilm = wetGlass * 0.35;
                         }
-                        clearcoatNormal = normalize(clearcoatNormal + vec3(gGrad * effWet * 0.46, 0.0));
-                        diffuseColor.rgb += vec3(0.75, 0.85, 0.96) * (gGlint * effWet + wiperEdgeBead * wetGlass * 0.18);
-                    }
-                    #endif`
+
+                        #ifdef USE_CLEARCOAT
+                        clearcoatNormal = normalize(clearcoatNormal + vec3(gDropNormal * 0.55, 0.0));
+                        #endif
+                    }`
                 )
                 .replace(
                     '#include <opaque_fragment>',
@@ -802,6 +928,59 @@ export function createShaderSystem(simBus = SimBus) {
                     float skyLift = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0), 3.4);
                     float upLift = smoothstep(-0.2, 0.85, vGlassWorldNormal.y);
                     outgoingLight += glassSky * skyLift * (0.14 + 0.16 * upLift);
+
+                    // TRUE LIVE SCENE OPTICAL DROPLET REFRACTION + WIPER MIST CONTRAST!
+                    if (uRefractActive > 0.5 && uWetness > 0.44) {
+                        vec2 screenUv = gl_FragCoord.xy / max(uResolution, vec2(1.0));
+                        float nLen = length(gDropNormal);
+                        float dropCov = smoothstep(0.035, 0.26, gDropThick);
+
+                        // 1. Subtle blurred condensation film ONLY on unwiped wet glass (crystal-clear inside wiped wiper arc!)
+                        float mistCov = smoothstep(0.14, 0.92, gMistFilm) * mix(0.28, 0.56, uCockpitView);
+                        vec3 refrCol = outgoingLight;
+                        float outA = diffuseColor.a;
+
+                        if (mistCov > 0.01 && dropCov < 0.98) {
+                            float blurR = 0.0038 * gMistFilm;
+                            vec3 mistBlur = (
+                                texture2D(tScene, clamp(screenUv + vec2( blurR,  blurR), 0.002, 0.998)).rgb +
+                                texture2D(tScene, clamp(screenUv + vec2(-blurR,  blurR), 0.002, 0.998)).rgb +
+                                texture2D(tScene, clamp(screenUv + vec2( blurR, -blurR), 0.002, 0.998)).rgb +
+                                texture2D(tScene, clamp(screenUv + vec2(-blurR, -blurR), 0.002, 0.998)).rgb
+                            ) * 0.25;
+                            vec3 mistTinted = mistBlur * vec3(0.95, 0.97, 1.02) + vec3(0.018, 0.024, 0.034) * gMistFilm;
+                            refrCol = mix(outgoingLight, mistTinted, mistCov);
+                            outA = max(outA, mistCov * 0.72);
+                        }
+
+                        // 2. Crystal-Clear Liquid Water Bead Optical Refraction (bends & magnifies live headlights/rivals/track!)
+                        if (dropCov > 0.008) {
+                            vec2 refrVec = -gDropNormal * (0.026 + 0.012 * min(gDropThick, 1.0));
+                            float rCh = texture2D(tScene, clamp(screenUv + refrVec * 1.04, 0.002, 0.998)).r;
+                            float gCh = texture2D(tScene, clamp(screenUv + refrVec,        0.002, 0.998)).g;
+                            float bCh = texture2D(tScene, clamp(screenUv + refrVec * 0.96, 0.002, 0.998)).b;
+                            vec3 beadRefr = vec3(rCh, gCh, bCh);
+
+                            // Crystal-clear optical meniscus: thin dark edge rim + sharp pinpoint jewel glint (NO milky white snow domes!)
+                            vec2 nDir = gDropNormal / max(nLen, 0.001);
+                            float rimMask = smoothstep(0.28, 0.92, nLen) * dropCov;
+                            float edgeMeniscus = smoothstep(0.45, 0.95, nLen) * dropCov;
+                            float bottomShadow = smoothstep(0.05, 0.85, dot(nDir, vec2(0.22, -0.97))) * edgeMeniscus;
+                            float topPinpoint = pow(max(0.0, dot(nDir, normalize(vec2(-0.36, 0.93)))), 9.5) * rimMask;
+                            float bottomCaustic = pow(max(0.0, dot(nDir, normalize(vec2(0.32, -0.94)))), 4.2) * rimMask;
+
+                            vec3 beadLit = beadRefr * (1.04 - bottomShadow * 0.24 - edgeMeniscus * 0.08);
+                            vec3 glintCol = mix(vec3(0.90, 0.96, 1.06), vec3(1.10, 0.88, 0.64), clamp(uSunsetMix, 0.0, 1.0));
+                            beadLit += glintCol * topPinpoint * 0.42;
+                            beadLit += beadRefr * bottomCaustic * 0.34;
+
+                            refrCol = mix(refrCol, beadLit, dropCov);
+                            outA = max(outA, dropCov * 0.94);
+                        }
+
+                        outgoingLight = refrCol;
+                        diffuseColor.a = clamp(outA, 0.03, 0.98);
+                    }
                     #include <opaque_fragment>`
                 );
         };
@@ -3101,11 +3280,11 @@ export function createShaderSystem(simBus = SimBus) {
     }
 
     // ------------------------------------------------------------------------
-    // N. ZERO-CPU-LOOP 3-DEPTH VELOCITY-STRETCHED GPU STORM RAIN + HEADLIGHT SCATTER
+    // N. VOLUMETRIC 3D CAMERA-ALIGNED RAINDROP QUADS + STORM CURTAINS + SPLASHES
     // ------------------------------------------------------------------------
-    function createGpuRainMaterial({ boxW = 46.0, boxH = 22.0, boxD = 46.0 } = {}) {
+    function createGpuRainMaterial({ boxW = 52.0, boxH = 24.0, boxD = 52.0 } = {}) {
         return new THREE.ShaderMaterial({
-            name: 'ApexGpuRainMat',
+            name: 'ApexVolumetricRainMat',
             uniforms: {
                 uTime: sharedUniforms.uTime,
                 uFocusPos: { value: new THREE.Vector3() },
@@ -3113,11 +3292,14 @@ export function createShaderSystem(simBus = SimBus) {
                 uHeadlightOrigin: { value: new THREE.Vector3(0, -100, 0) },
                 uHeadlightDir: { value: new THREE.Vector3(0, 0, -1) },
                 uHeadlightsOn: { value: 0.0 },
+                uFloodPos0: { value: new THREE.Vector3(0, -500, 0) },
+                uFloodPos1: { value: new THREE.Vector3(0, -500, 0) },
+                uFloodPos2: { value: new THREE.Vector3(0, -500, 0) },
+                uFloodPos3: { value: new THREE.Vector3(0, -500, 0) },
                 uBoxSize: { value: new THREE.Vector3(boxW, boxH, boxD) },
-                uWindOffset: { value: new THREE.Vector3(-0.12, -0.88, 0.03) },
                 uRainIntensity: { value: 1.0 },
-                uOpacity: { value: 0.40 },
-                uRainColor: { value: new THREE.Color(0xcbd9eb) },
+                uOpacity: { value: 0.36 },
+                uRainColor: { value: new THREE.Color(0xc4d6eb) },
                 uLightningFlash: { value: 0.0 },
                 uCarInvMatrix: { value: new THREE.Matrix4() },
                 uHasCarBox: { value: 0.0 },
@@ -3130,85 +3312,323 @@ export function createShaderSystem(simBus = SimBus) {
                 uniform vec3 uHeadlightOrigin;
                 uniform vec3 uHeadlightDir;
                 uniform float uHeadlightsOn;
+                uniform vec3 uFloodPos0;
+                uniform vec3 uFloodPos1;
+                uniform vec3 uFloodPos2;
+                uniform vec3 uFloodPos3;
                 uniform vec3 uBoxSize;
-                uniform vec3 uWindOffset;
                 uniform float uRainIntensity;
                 uniform mat4 uCarInvMatrix;
                 uniform float uHasCarBox;
                 uniform float uCockpitView;
-                attribute float aEnd;
-                attribute float aSpeed;
-                attribute float aThickness;
+
+                attribute vec3 aSeedPos;
+                attribute vec4 aDropParams; // (speed, length, width, phase)
+
+                varying vec2 vUv;
                 varying float vAlpha;
                 varying float vBeamGlow;
+                varying float vFloodGlow;
+                varying float vNearSoft;
+
+                float evalFloodCone(vec3 wp, vec3 poleTop) {
+                    if (poleTop.y < -200.0) return 0.0;
+                    vec3 d = wp - poleTop;
+                    float dist = length(d);
+                    if (dist > 30.0) return 0.0;
+                    float downBias = smoothstep(0.25, -0.35, d.y / max(dist, 0.01));
+                    float radFade = 1.0 - smoothstep(4.0, 28.0, dist);
+                    return downBias * radFade * radFade;
+                }
+
                 void main() {
+                    vUv = uv;
+                    float spd = aDropParams.x;
+                    float baseLen = aDropParams.y;
+                    float baseW = aDropParams.z;
+                    float phase = aDropParams.w;
+
                     vec3 halfB = uBoxSize * 0.5;
-                    vec3 falling = position + vec3(-uTime * 4.2 * (0.8 + 0.4 * aThickness), -uTime * aSpeed, uTime * 1.1);
+                    vec3 windDrift = vec3(-3.8 + sin(uTime * 0.45 + phase) * 0.85, -spd, 1.05);
+                    vec3 falling = aSeedPos + windDrift * uTime;
                     vec3 rel = mod(falling - uFocusPos + halfB, uBoxSize) - halfB;
-                    // Velocity-relative streak slant & stretch: parked = calm storm rain, 200 km/h = visceral rush!
-                    vec3 velStretch = clamp(-uFocusVel * 0.042, vec3(-1.8), vec3(1.8));
-                    vec3 streakVec = (uWindOffset * (0.70 + 0.65 * aThickness) + velStretch) * max(0.45, uRainIntensity);
-                    vec3 wpStart = uFocusPos + rel;
-                    vec3 wp = wpStart + streakVec * aEnd;
-                    vec3 wpMid = wpStart + streakVec * 0.5;
+                    vec3 wpCenter = uFocusPos + rel;
 
-                    float camDist = length(wpMid - cameraPosition);
-                    float nearMin = mix(1.1, 2.25, uCockpitView);
-                    float nearMax = mix(2.8, 4.35, uCockpitView);
+                    // True 3D relative motion vector (wind + gravity - vehicle velocity)
+                    vec3 relVel = windDrift - clamp(uFocusVel * 0.72, vec3(-48.0), vec3(48.0));
+                    float relSpd = length(relVel);
+                    vec3 streakDir = relVel / max(relSpd, 0.001);
+
+                    // Velocity-aligned billboard axes perpendicular to view ray
+                    vec3 toCam = cameraPosition - wpCenter;
+                    float camDist = length(toCam);
+                    vec3 viewDir = toCam / max(camDist, 0.001);
+                    vec3 sideAxis = cross(viewDir, streakDir);
+                    float sideLen = length(sideAxis);
+                    sideAxis = (sideLen > 0.001) ? (sideAxis / sideLen) : vec3(1.0, 0.0, 0.0);
+
+                    float streakLen = clamp(baseLen * (0.48 + relSpd * 0.022) * max(0.55, uRainIntensity), 0.16, 1.35);
+                    float dropW = baseW * mix(1.0, 1.65, 1.0 - smoothstep(2.0, 10.0, camDist)) + camDist * 0.00055;
+
+                    vec3 wp = wpCenter + sideAxis * ((uv.x - 0.5) * dropW) + streakDir * ((0.5 - uv.y) * streakLen);
+
+                    float nearMin = mix(1.15, 2.35, uCockpitView);
+                    float nearMax = mix(2.85, 4.45, uCockpitView);
                     float nearClipFade = smoothstep(nearMin, nearMax, camDist);
+                    vNearSoft = 1.0 - smoothstep(3.0, 14.0, camDist);
 
-                    // Car-local OBB cabin & roofline shield: keeps 100% of rain streaks OUTSIDE the cockpit!
                     float cabinMask = 1.0;
                     if (uHasCarBox > 0.5) {
-                        vec3 lp = (uCarInvMatrix * vec4(wpMid, 1.0)).xyz;
-                        vec3 lpEnd = (uCarInvMatrix * vec4(wp, 1.0)).xyz;
-                        // Standard car body shell exclusion
-                        bool inBody = abs(lp.x) < 1.18 && lp.z > -2.35 && lp.z < 2.35 && lp.y > -0.2 && lp.y < 1.56;
-                        bool endInBody = abs(lpEnd.x) < 1.14 && lpEnd.z > -2.30 && lpEnd.z < 2.30 && lpEnd.y > -0.2 && lpEnd.y < 1.54;
-                        // Extra cockpit roofline & windshield-header cone shield when seated in 1st-person
-                        bool inCockpitShield = (uCockpitView > 0.5) && (
-                            (abs(lp.x) < 1.55 && lp.z > -1.30 && lp.z < 2.15 && lp.y < 2.45) ||
-                            (abs(lpEnd.x) < 1.55 && lpEnd.z > -1.30 && lpEnd.z < 2.15 && lpEnd.y < 2.45)
-                        );
-                        if (inBody || endInBody || inCockpitShield) {
-                            cabinMask = 0.0;
-                        }
+                        vec3 lp = (uCarInvMatrix * vec4(wpCenter, 1.0)).xyz;
+                        bool inBody = abs(lp.x) < 1.18 && lp.z > -2.35 && lp.z < 2.35 && lp.y > -0.2 && lp.y < 1.58;
+                        bool inCockpitShield = (uCockpitView > 0.5) && (abs(lp.x) < 1.55 && lp.z > -1.32 && lp.z < 2.15 && lp.y < 2.55);
+                        if (inBody || inCockpitShield) cabinMask = 0.0;
                     }
 
                     float boxDist = length(rel.xz);
-                    float distFade = 1.0 - smoothstep(halfB.x * 0.55, halfB.x * 0.98, boxDist);
-                    float topFade = 1.0 - smoothstep(halfB.y * 0.62, halfB.y, rel.y);
+                    float distFade = 1.0 - smoothstep(halfB.x * 0.50, halfB.x * 0.96, boxDist);
+                    float topFade = 1.0 - smoothstep(halfB.y * 0.55, halfB.y, rel.y);
+                    float botFade = smoothstep(-halfB.y * 0.85, -halfB.y * 0.35, rel.y);
 
-                    // Headlight forward volumetric cone scatter (warm-white rain streaks catching LED beams!)
                     vBeamGlow = 0.0;
                     if (uHeadlightsOn > 0.5) {
-                        vec3 toDrop = wp - uHeadlightOrigin;
+                        vec3 toDrop = wpCenter - uHeadlightOrigin;
                         float dBeam = length(toDrop);
                         float cone = dot(toDrop / max(dBeam, 0.001), normalize(uHeadlightDir));
-                        float inCone = smoothstep(0.76, 0.96, cone);
-                        float rangeFade = smoothstep(1.2, 4.5, dBeam) * (1.0 - smoothstep(12.0, 40.0, dBeam));
+                        float inCone = smoothstep(0.72, 0.95, cone);
+                        float rangeFade = smoothstep(1.2, 4.2, dBeam) * (1.0 - smoothstep(14.0, 44.0, dBeam));
                         vBeamGlow = inCone * rangeFade;
                     }
 
-                    vAlpha = (0.30 + 0.70 * (1.0 - aEnd)) * nearClipFade * cabinMask * distFade * topFade * (0.50 + 0.50 * aThickness);
-                    gl_Position = projectionMatrix * modelViewMatrix * vec4(wp, 1.0);
+                    vFloodGlow = clamp(
+                        evalFloodCone(wpCenter, uFloodPos0) +
+                        evalFloodCone(wpCenter, uFloodPos1) +
+                        evalFloodCone(wpCenter, uFloodPos2) +
+                        evalFloodCone(wpCenter, uFloodPos3),
+                        0.0, 1.4
+                    );
+
+                    vAlpha = nearClipFade * cabinMask * distFade * topFade * botFade * (0.48 + 0.52 * fract(phase * 3.7));
+                    gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
                 }
             `,
             fragmentShader: /* glsl */`
                 uniform float uOpacity;
                 uniform vec3 uRainColor;
                 uniform float uLightningFlash;
+                varying vec2 vUv;
                 varying float vAlpha;
                 varying float vBeamGlow;
+                varying float vFloodGlow;
+                varying float vNearSoft;
+
                 void main() {
-                    if (vAlpha < 0.004) discard;
-                    vec3 c = uRainColor + vec3(0.46, 0.54, 0.68) * uLightningFlash + vec3(0.78, 0.70, 0.54) * vBeamGlow;
-                    float a = clamp(vAlpha * (uOpacity + vBeamGlow * 0.42), 0.0, 0.92);
+                    if (vAlpha < 0.005) discard;
+                    float dx = (vUv.x - 0.5) * 2.0;
+                    float widthCurve = mix(1.0, 0.42, smoothstep(0.08, 0.95, vUv.y));
+                    float radial = exp(-pow(dx / max(widthCurve, 0.15), 2.0) * mix(5.5, 3.2, vNearSoft));
+                    float headGlow = exp(-pow((vUv.y - 0.14) / 0.14, 2.0)) * 0.85;
+                    float tailFade = smoothstep(0.0, 0.10, vUv.y) * pow(1.0 - vUv.y, 1.35);
+                    float shape = radial * (tailFade * 0.72 + headGlow * 0.65);
+                    if (shape < 0.015) discard;
+
+                    vec3 c = uRainColor * (0.78 + 0.35 * headGlow);
+                    c += vec3(0.42, 0.52, 0.68) * uLightningFlash;
+                    c += vec3(0.95, 0.86, 0.66) * vBeamGlow * 1.15;
+                    c += vec3(0.74, 0.84, 0.98) * vFloodGlow * 0.88;
+
+                    float a = clamp(vAlpha * shape * (uOpacity + vBeamGlow * 0.42 + vFloodGlow * 0.34), 0.0, 0.78);
                     gl_FragColor = vec4(c, a);
                 }
             `,
             transparent: true,
             depthWrite: false,
+            side: THREE.DoubleSide,
+            blending: THREE.NormalBlending
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // N2. DRIFTING ATMOSPHERIC VOLUMETRIC RAIN-CURTAIN MIST SHEETS
+    // ------------------------------------------------------------------------
+    function createRainCurtainMaterial() {
+        return new THREE.ShaderMaterial({
+            name: 'ApexRainCurtainMat',
+            uniforms: {
+                uTime: sharedUniforms.uTime,
+                uFocusPos: { value: new THREE.Vector3() },
+                uRainIntensity: { value: 1.0 },
+                uLightningFlash: { value: 0.0 }
+            },
+            vertexShader: /* glsl */`
+                uniform float uTime;
+                uniform vec3 uFocusPos;
+                attribute vec4 aSheetData; // (angle, radius, heightOffset, speed)
+                varying vec2 vUv;
+                varying float vFade;
+                varying float vSeed;
+                void main() {
+                    vUv = uv;
+                    vSeed = aSheetData.x;
+                    float ang = aSheetData.x + sin(uTime * 0.06 + aSheetData.w) * 0.08;
+                    float rad = aSheetData.y;
+                    vec3 center = vec3(
+                        uFocusPos.x + cos(ang) * rad,
+                        uFocusPos.y + aSheetData.z,
+                        uFocusPos.z + sin(ang) * rad
+                    );
+                    vec3 toCam = cameraPosition - center;
+                    toCam.y = 0.0;
+                    float d = length(toCam);
+                    vec3 fwd = toCam / max(d, 0.001);
+                    vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));
+                    float sheetW = rad * 0.58;
+                    float sheetH = 18.0 + rad * 0.14;
+                    vec3 wp = center + right * (position.x * sheetW) + vec3(0.0, position.y * sheetH, 0.0);
+                    vFade = smoothstep(10.0, 22.0, d) * (1.0 - smoothstep(52.0, 90.0, d));
+                    gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+                }
+            `,
+            fragmentShader: /* glsl */`
+                uniform float uTime;
+                uniform float uRainIntensity;
+                uniform float uLightningFlash;
+                varying vec2 vUv;
+                varying float vFade;
+                varying float vSeed;
+
+                float hashC(vec2 p) {
+                    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+                    p3 += dot(p3, p3.yzx + 33.33);
+                    return fract((p3.x + p3.y) * p3.z);
+                }
+                float noiseC(vec2 p) {
+                    vec2 i = floor(p);
+                    vec2 f = fract(p);
+                    vec2 u = f * f * (3.0 - 2.0 * f);
+                    return mix(
+                        mix(hashC(i), hashC(i + vec2(1.0, 0.0)), u.x),
+                        mix(hashC(i + vec2(0.0, 1.0)), hashC(i + vec2(1.0, 1.0)), u.x),
+                        u.y
+                    );
+                }
+
+                void main() {
+                    vec2 p = vec2(vUv.x * 4.5 + vUv.y * 0.95 + vSeed * 4.3, vUv.y * 2.0 + uTime * 1.35);
+                    float n1 = noiseC(p);
+                    float n2 = noiseC(p * vec2(2.2, 1.5) + vec2(3.1, uTime * 0.95));
+                    float wisps = smoothstep(0.30, 0.90, n1 * 0.60 + n2 * 0.40);
+                    float edgeX = smoothstep(0.0, 0.32, vUv.x) * smoothstep(1.0, 0.68, vUv.x);
+                    float edgeY = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.62, vUv.y);
+                    float a = wisps * edgeX * edgeY * vFade * uRainIntensity * 0.095;
+                    if (a < 0.004) discard;
+                    vec3 col = vec3(0.42, 0.50, 0.62) + vec3(0.30, 0.36, 0.48) * uLightningFlash;
+                    gl_FragColor = vec4(col, a);
+                }
+            `,
+            transparent: true,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+            blending: THREE.NormalBlending
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // N3. 3D WATER IMPACT MICRO-SPLASH CROWNS (CAR HOOD, MIRRORS & WET ASPHALT)
+    // ------------------------------------------------------------------------
+    function createRainSplashMaterial({ isCarSurface = false } = {}) {
+        return new THREE.ShaderMaterial({
+            name: isCarSurface ? 'ApexCarRainSplashMat' : 'ApexRoadRainSplashMat',
+            uniforms: {
+                uTime: sharedUniforms.uTime,
+                uWetness: sharedUniforms.uWetness,
+                uWindStrength: sharedUniforms.uWindStrength,
+                uRainIntensity: { value: 1.0 },
+                uSpeedNorm: { value: 0.0 },
+                uIsCarSurface: { value: isCarSurface ? 1.0 : 0.0 }
+            },
+            vertexShader: /* glsl */`
+                uniform float uTime;
+                uniform float uRainIntensity;
+                uniform float uSpeedNorm;
+                uniform float uIsCarSurface;
+
+                attribute vec3 aAnchor;
+                attribute vec4 aSplashMeta; // (phaseOffset, cycleFreq, size, seed)
+
+                varying vec2 vUv;
+                varying float vLife;
+                varying float vSeed;
+                varying float vFade;
+
+                void main() {
+                    vUv = uv;
+                    vSeed = aSplashMeta.w;
+                    float cycle = fract(uTime * aSplashMeta.y + aSplashMeta.x);
+                    float activeFrac = clamp(0.32 + uRainIntensity * 0.34, 0.25, 0.72);
+                    vLife = cycle / activeFrac;
+                    if (vLife > 1.0 || uRainIntensity < 0.05) {
+                        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+                        vFade = 0.0;
+                        return;
+                    }
+
+                    vec4 wp4 = modelMatrix * vec4(aAnchor, 1.0);
+                    vec3 wpBase = wp4.xyz;
+                    vec3 toCam = cameraPosition - wpBase;
+                    float dist = length(toCam);
+                    vec3 fwd = toCam / max(dist, 0.001);
+                    vec3 upVec = vec3(0.0, 1.0, 0.0);
+                    vec3 right = normalize(cross(upVec, fwd));
+
+                    float sz = aSplashMeta.z * mix(0.55, 1.45, sqrt(vLife));
+                    float hopY = sin(vLife * 3.14159) * sz * 0.72;
+                    vec3 windBlow = (uIsCarSurface > 0.5)
+                        ? normalize(mat3(modelMatrix) * vec3(0.0, 0.0, 1.0)) * (vLife * uSpeedNorm * 0.14)
+                        : vec3(-0.04, 0.0, 0.01) * vLife;
+
+                    vec3 wp = wpBase + windBlow + right * ((uv.x - 0.5) * sz) + upVec * (uv.y * sz * 0.85 + hopY * 0.35);
+                    float maxDist = (uIsCarSurface > 0.5) ? 26.0 : 34.0;
+                    vFade = (1.0 - smoothstep(maxDist * 0.45, maxDist, dist)) * smoothstep(0.0, 0.12, vLife) * (1.0 - smoothstep(0.55, 1.0, vLife));
+                    gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+                }
+            `,
+            fragmentShader: /* glsl */`
+                uniform float uRainIntensity;
+                varying vec2 vUv;
+                varying float vLife;
+                varying float vSeed;
+                varying float vFade;
+
+                void main() {
+                    if (vFade < 0.008) discard;
+                    vec2 p = vec2((vUv.x - 0.5) * 2.0, vUv.y);
+                    float spread = 0.25 + vLife * 0.65;
+                    float crownH = sin(vLife * 3.14159) * 0.52;
+                    float crownArc = exp(-pow((p.y - crownH * (0.4 + 0.6 * abs(p.x))) / 0.16, 2.0))
+                                   * exp(-pow((abs(p.x) - spread * 0.55) / 0.26, 2.0));
+
+                    float drops = 0.0;
+                    for (int k = 0; k < 3; k++) {
+                        float fk = float(k) - 1.0;
+                        float angX = fk * (0.48 + 0.22 * fract(vSeed * (3.7 + float(k) * 2.1)));
+                        float velY = 0.88 + 0.28 * fract(vSeed * (7.3 + float(k) * 4.9));
+                        vec2 dp = vec2(angX * vLife * 1.15, velY * vLife - 0.85 * vLife * vLife);
+                        float d = length(p - dp);
+                        drops += smoothstep(0.11, 0.025, d);
+                    }
+
+                    float shape = clamp(crownArc * 0.65 + drops * 0.95, 0.0, 1.0);
+                    if (shape < 0.03) discard;
+
+                    vec3 col = mix(vec3(0.72, 0.82, 0.94), vec3(1.05, 1.10, 1.18), drops);
+                    float a = clamp(shape * vFade * uRainIntensity * 0.56, 0.0, 0.72);
+                    gl_FragColor = vec4(col, a);
+                }
+            `,
+            transparent: true,
+            depthWrite: false,
+            side: THREE.DoubleSide,
             blending: THREE.NormalBlending
         });
     }
@@ -3326,6 +3746,8 @@ export function createShaderSystem(simBus = SimBus) {
         createGrassBladeMaterial,
         createWildflowerMaterial,
         createGpuRainMaterial,
+        createRainCurtainMaterial,
+        createRainSplashMaterial,
         createTireSmokeMaterial,
         createLedTickerMaterial,
         enhanceSkyboxMaterial,
