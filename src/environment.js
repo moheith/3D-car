@@ -1492,7 +1492,7 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         blending: THREE.AdditiveBlending,
         depthWrite: false
     });
-    // Custom wet-aware elliptical road light-pool shader (shimmering rain pools under every pole!)
+    // Custom terrain-conforming wet-aware elliptical road light-pool shader (zero slope cutoff!)
     const floodPoolMat = new THREE.ShaderMaterial({
         uniforms: {
             uOpacity: { value: 0.0 },
@@ -1501,11 +1501,14 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             uColor: { value: new THREE.Color(0xeaf3ff) }
         },
         vertexShader: /* glsl */`
+            attribute float aSurfaceGain;
             varying vec2 vUv;
             varying vec3 vPoolWPos;
+            varying float vSurfaceGain;
             void main() {
                 vUv = uv;
-                vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+                vSurfaceGain = aSurfaceGain;
+                vec4 wp = modelMatrix * vec4(position, 1.0);
                 vPoolWPos = wp.xyz;
                 gl_Position = projectionMatrix * viewMatrix * wp;
             }
@@ -1517,15 +1520,17 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             uniform vec3 uColor;
             varying vec2 vUv;
             varying vec3 vPoolWPos;
+            varying float vSurfaceGain;
             void main() {
                 vec2 p = (vUv - vec2(0.5)) * 2.0;
                 float d2 = dot(p, p);
                 if (d2 >= 1.0) discard;
-                float falloff = pow(1.0 - d2, 2.6);
+                // True Gaussian photometric beam pool + guaranteed zero-edge smoothstep feather
+                float falloff = exp(-d2 * 3.15) * smoothstep(1.0, 0.18, d2);
                 // Wet asphalt micro-sparkle streaks during rain/damp night
                 float micro = sin(vPoolWPos.x * 2.7 + vPoolWPos.z * 1.9) * cos(vPoolWPos.z * 3.1 - uTime * 0.5);
-                float wetSparkle = 1.0 + clamp(uWetness, 0.0, 1.0) * (0.14 + 0.12 * micro);
-                float a = clamp(uOpacity * falloff * wetSparkle, 0.0, 0.65);
+                float wetSparkle = 1.0 + clamp(uWetness, 0.0, 1.0) * (0.16 + 0.12 * micro);
+                float a = clamp(uOpacity * falloff * wetSparkle * vSurfaceGain, 0.0, 0.62);
                 if (a < 0.002) discard;
                 gl_FragColor = vec4(uColor * a, a);
             }
@@ -1534,7 +1539,8 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         polygonOffset: true,
-        polygonOffsetFactor: -3
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4
     });
     let floodHaloInst = null;
     let floodPoolInst = null;
@@ -1603,8 +1609,6 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         const headGeo = new THREE.BoxGeometry(0.58, 0.78, 2.65);
         const lensGeoF = new THREE.PlaneGeometry(0.32, 0.28);
         const haloQuadGeo = new THREE.PlaneGeometry(1.0, 1.0);
-        const poolGeo = new THREE.PlaneGeometry(19.0, 26.0);
-        poolGeo.rotateX(-Math.PI / 2);
         const coneGeoF = new THREE.ConeGeometry(4.9, 13.8, 12, 1, true);
 
         const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, floodPositions.length);
@@ -1620,19 +1624,27 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
         floodHaloInst.name = 'floodlightHalosInstanced';
         floodHaloInst.frustumCulled = false;
         floodHaloInst.visible = false;
-        floodPoolInst = new THREE.InstancedMesh(poolGeo, floodPoolMat, floodPositions.length);
-        floodPoolInst.name = 'floodlightGroundPools';
-        floodPoolInst.visible = false;
         floodVolumetricInst = new THREE.InstancedMesh(coneGeoF, floodVolumetricMat, floodPositions.length);
         floodVolumetricInst.name = 'floodlightVolumetricCones';
         floodVolumetricInst.visible = false;
+
+        // Build ONE terrain-conforming subdivided mesh for all 35 road light pools (1 draw call, ZERO hill/kerb cutoffs!)
+        const poolPosArr = [];
+        const poolUvArr = [];
+        const poolGainArr = [];
+        const poolIdxArr = [];
+        const poolSurfScratch = {};
+        const POOL_SEGS_U = 10;
+        const POOL_SEGS_V = 12;
+        const POOL_W = 22.0; // across road
+        const POOL_L = 30.0; // along road
+        let poolVBase = 0;
 
         const inVec = new THREE.Vector3();
         const lensQuat = new THREE.Quaternion();
         const localTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.58);
         const faceIn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI * 0.5);
         const coneTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.34);
-        const poolQuat = new THREE.Quaternion();
         let lensCursor = 0;
         for (let i = 0; i < floodPositions.length; i++) {
             const fp = floodPositions[i];
@@ -1690,21 +1702,58 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             _dummyMat.compose(_dummyPos, _dummyQuat.clone().multiply(coneTilt), _dummyScale);
             floodVolumetricInst.setMatrixAt(i, _dummyMat);
 
-            // Elongated wet-aware road light-pool aligned parallel to the racing line
+            // Terrain-conforming elliptical road light-pool aligned parallel to the racing line (0 slope/kerb clip!)
             const px = fp.x + inVec.x * 7.8;
             const pz = fp.z + inVec.z * 7.8;
-            poolQuat.setFromUnitVectors(new THREE.Vector3(1, 0, 0), inVec);
-            _dummyPos.set(px, getTerrainHeight(px, pz) + 0.018, pz);
-            _dummyMat.compose(_dummyPos, poolQuat, _dummyScale);
-            floodPoolInst.setMatrixAt(i, _dummyMat);
+            const tangX = -inVec.z;
+            const tangZ = inVec.x;
+            for (let iv = 0; iv <= POOL_SEGS_V; iv++) {
+                const vf = iv / POOL_SEGS_V;
+                const dAlong = (vf - 0.5) * POOL_L;
+                for (let iu = 0; iu <= POOL_SEGS_U; iu++) {
+                    const uf = iu / POOL_SEGS_U;
+                    const dAcross = (uf - 0.5) * POOL_W;
+                    const wx = px + inVec.x * dAcross + tangX * dAlong;
+                    const wz = pz + inVec.z * dAcross + tangZ * dAlong;
+                    const pSurf = queryTrackSurface(wx, wz, poolSurfScratch);
+                    const baseY = Math.max(getTerrainHeight(wx, wz), pSurf.groundY || 0);
+                    const sType = pSurf.surfaceType || 'grass';
+                    const yLift = sType === 'kerb' ? 0.062 : (sType === 'asphalt' || sType === 'pit' ? 0.032 : 0.045);
+                    const sGain = (sType === 'asphalt' || sType === 'pit') ? 1.0 : (sType === 'kerb' ? 0.85 : 0.38);
+                    poolPosArr.push(wx, baseY + yLift, wz);
+                    poolUvArr.push(uf, vf);
+                    poolGainArr.push(sGain);
+                }
+            }
+            const strideU = POOL_SEGS_U + 1;
+            for (let iv = 0; iv < POOL_SEGS_V; iv++) {
+                for (let iu = 0; iu < POOL_SEGS_U; iu++) {
+                    const a = poolVBase + iv * strideU + iu;
+                    const b = a + 1;
+                    const c = a + strideU;
+                    const d = c + 1;
+                    poolIdxArr.push(a, c, b, b, c, d);
+                }
+            }
+            poolVBase += (POOL_SEGS_U + 1) * (POOL_SEGS_V + 1);
         }
+        const mergedPoolGeo = new THREE.BufferGeometry();
+        mergedPoolGeo.setAttribute('position', new THREE.Float32BufferAttribute(poolPosArr, 3));
+        mergedPoolGeo.setAttribute('uv', new THREE.Float32BufferAttribute(poolUvArr, 2));
+        mergedPoolGeo.setAttribute('aSurfaceGain', new THREE.Float32BufferAttribute(poolGainArr, 1));
+        mergedPoolGeo.setIndex(poolIdxArr);
+        mergedPoolGeo.computeBoundingSphere();
+        floodPoolInst = new THREE.Mesh(mergedPoolGeo, floodPoolMat);
+        floodPoolInst.name = 'floodlightGroundPools';
+        floodPoolInst.visible = false;
+        floodPoolInst.renderOrder = 3;
+
         plinthInstF.instanceMatrix.needsUpdate = true;
         armInstF.instanceMatrix.needsUpdate = true;
         mastInst.instanceMatrix.needsUpdate = true;
         headInst.instanceMatrix.needsUpdate = true;
         lensInstF.instanceMatrix.needsUpdate = true;
         floodHaloInst.instanceMatrix.needsUpdate = true;
-        floodPoolInst.instanceMatrix.needsUpdate = true;
         floodVolumetricInst.instanceMatrix.needsUpdate = true;
         envGroup.add(plinthInstF, armInstF, mastInst, headInst, lensInstF, floodHaloInst, floodPoolInst, floodVolumetricInst);
     }
