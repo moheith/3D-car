@@ -375,6 +375,9 @@ export function createShaderSystem(simBus = SimBus) {
             speedPass.uniforms.uSunsetMix.value = sharedUniforms.uSunsetMix.value;
             speedPass.uniforms.uNightMix.value = sharedUniforms.uNightMix.value;
             speedPass.uniforms.uCinemaGrade.value = sharedUniforms.uCinemaGrade.value;
+            if (speedPass.uniforms.uCockpitView) {
+                speedPass.uniforms.uCockpitView.value = (telemetry && telemetry.inCockpitView) ? 1.0 : 0.0;
+            }
 
             composer.render(safeDt);
         }
@@ -632,15 +635,23 @@ export function createShaderSystem(simBus = SimBus) {
         });
 
         const uCockpitView = { value: 0.0 };
+        const uCarInvMatrix = { value: new THREE.Matrix4() };
+        const uWiperSweep = { value: 0.0 };
+        const uWiperActive = { value: 0.0 };
+        const uWiperDir = { value: 1.0 };
         mat.userData.uTime = sharedUniforms.uTime;
         mat.userData.uWetness = sharedUniforms.uWetness;
         mat.userData.uWindStrength = sharedUniforms.uWindStrength;
         mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
         mat.userData.uNightMix = sharedUniforms.uNightMix;
         mat.userData.uCockpitView = uCockpitView;
-        mat.userData.shaderKey = 'apex_car_glass_v3';
+        mat.userData.uCarInvMatrix = uCarInvMatrix;
+        mat.userData.uWiperSweep = uWiperSweep;
+        mat.userData.uWiperActive = uWiperActive;
+        mat.userData.uWiperDir = uWiperDir;
+        mat.userData.shaderKey = 'apex_car_glass_v4';
 
-        mat.customProgramCacheKey = () => 'apex_car_glass_v3';
+        mat.customProgramCacheKey = () => 'apex_car_glass_v4';
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
@@ -648,18 +659,30 @@ export function createShaderSystem(simBus = SimBus) {
             shader.uniforms.uSunsetMix = sharedUniforms.uSunsetMix;
             shader.uniforms.uNightMix = sharedUniforms.uNightMix;
             shader.uniforms.uCockpitView = uCockpitView;
+            shader.uniforms.uCarInvMatrix = uCarInvMatrix;
+            shader.uniforms.uWiperSweep = uWiperSweep;
+            shader.uniforms.uWiperActive = uWiperActive;
+            shader.uniforms.uWiperDir = uWiperDir;
 
             shader.vertexShader = shader.vertexShader
                 .replace(
                     '#include <common>',
                     /* glsl */`#include <common>
+                    uniform mat4 uCarInvMatrix;
                     varying vec3 vGlassLocalPos;
+                    varying vec3 vGlassChassisPos;
                     varying vec3 vGlassWorldNormal;`
                 )
                 .replace(
                     '#include <project_vertex>',
                     /* glsl */`#include <project_vertex>
                     vGlassLocalPos = transformed;
+                    vec4 glassWp = vec4(transformed, 1.0);
+                    #ifdef USE_INSTANCING
+                        glassWp = instanceMatrix * glassWp;
+                    #endif
+                    glassWp = modelMatrix * glassWp;
+                    vGlassChassisPos = (uCarInvMatrix * glassWp).xyz;
                     vec3 glassWn = objectNormal;
                     #ifdef USE_INSTANCING
                         glassWn = mat3(instanceMatrix) * glassWn;
@@ -677,7 +700,11 @@ export function createShaderSystem(simBus = SimBus) {
                     uniform float uSunsetMix;
                     uniform float uNightMix;
                     uniform float uCockpitView;
+                    uniform float uWiperSweep;
+                    uniform float uWiperActive;
+                    uniform float uWiperDir;
                     varying vec3 vGlassLocalPos;
+                    varying vec3 vGlassChassisPos;
                     varying vec3 vGlassWorldNormal;
 
                     vec2 hash22Glass(vec2 p) {
@@ -704,8 +731,40 @@ export function createShaderSystem(simBus = SimBus) {
 
                     #ifdef USE_CLEARCOAT
                     if (uWetness > 0.44) {
-                        // Dual-layer curved windscreen rainwater: meandering teardrop heads + thin trailing runoff + clinging micro-beads
+                        // Dual-layer curved windscreen rainwater + physically swept twin-wiper clearing arc!
                         float wetGlass = clamp((uWetness - 0.44) / 0.56, 0.0, 1.0);
+                        float wiperClear = 1.0;
+                        float wiperEdgeBead = 0.0;
+                        if (uWiperActive > 0.5 && vGlassChassisPos.z < -0.26 && vGlassChassisPos.z > -1.20 && vGlassChassisPos.y > 0.78) {
+                            // Project fragment onto windshield wiper plane matching entities.js (pivot base y=0.822, z=-1.118)
+                            float wx = vGlassChassisPos.x;
+                            float wy = (vGlassChassisPos.y - 0.822) * 0.401 + (vGlassChassisPos.z + 1.118) * 0.916;
+                            float minAng = 1.36; // ~78 deg (top of sweep)
+                            float maxAng = 3.08; // ~176.5 deg (parked low along cowl)
+                            for (int wi = 0; wi < 2; wi++) {
+                                vec2 piv = (wi == 0) ? vec2(-0.02, -0.02) : vec2(0.54, -0.02);
+                                float rMax = (wi == 0) ? 0.635 : 0.575;
+                                vec2 dv = vec2(wx, wy) - piv;
+                                float rr = length(dv);
+                                if (rr > 0.08 && rr < rMax + 0.03) {
+                                    float ang = atan(dv.y, dv.x);
+                                    if (ang >= minAng - 0.06 && ang <= maxAng + 0.06) {
+                                        float fragFrac = clamp((maxAng - ang) / (maxAng - minAng), 0.0, 1.0);
+                                        float inArc = smoothstep(0.08, 0.12, rr) * (1.0 - smoothstep(rMax - 0.015, rMax + 0.008, rr));
+                                        // How long ago the blade crossed fragFrac (0 = just wiped crystal clear, 1 = regrown)
+                                        float age = (uWiperDir > 0.0)
+                                            ? ((fragFrac <= uWiperSweep) ? (uWiperSweep - fragFrac) : (1.0 + uWiperSweep - fragFrac))
+                                            : ((fragFrac >= uWiperSweep) ? (fragFrac - uWiperSweep) : (1.0 + fragFrac - uWiperSweep));
+                                        float clearAmt = mix(0.06, 0.58, smoothstep(0.0, 1.35, age));
+                                        wiperClear = min(wiperClear, mix(1.0, clearAmt, inArc));
+                                        // Subtle wet water ridge pushed along the outer rim of the wiped arc
+                                        float rim = exp(-pow((rr - rMax) / 0.012, 2.0));
+                                        wiperEdgeBead = max(wiperEdgeBead, rim * 0.24);
+                                    }
+                                }
+                            }
+                        }
+                        float effWet = wetGlass * wiperClear;
                         vec2 gGrad = vec2(0.0);
                         float gGlint = 0.0;
                         for (int gl = 0; gl < 2; gl++) {
@@ -731,8 +790,8 @@ export function createShaderSystem(simBus = SimBus) {
                             float gCrescent = pow(max(0.0, dot(gOff / max(gLen, 0.001), normalize(vec2(-0.35, -0.94)))), 2.5);
                             gGlint += gMask * gCrescent * smoothstep(gRad * 0.25, gRad * 0.85, gLen) * (gl == 0 ? 0.14 : 0.08);
                         }
-                        clearcoatNormal = normalize(clearcoatNormal + vec3(gGrad * wetGlass * 0.46, 0.0));
-                        diffuseColor.rgb += vec3(0.75, 0.85, 0.96) * gGlint * wetGlass;
+                        clearcoatNormal = normalize(clearcoatNormal + vec3(gGrad * effWet * 0.46, 0.0));
+                        diffuseColor.rgb += vec3(0.75, 0.85, 0.96) * (gGlint * effWet + wiperEdgeBead * wetGlass * 0.18);
                     }
                     #endif`
                 )
@@ -2874,7 +2933,10 @@ export function createShaderSystem(simBus = SimBus) {
                 uRainIntensity: { value: 1.0 },
                 uOpacity: { value: 0.40 },
                 uRainColor: { value: new THREE.Color(0xcbd9eb) },
-                uLightningFlash: { value: 0.0 }
+                uLightningFlash: { value: 0.0 },
+                uCarInvMatrix: { value: new THREE.Matrix4() },
+                uHasCarBox: { value: 0.0 },
+                uCockpitView: { value: 0.0 }
             },
             vertexShader: /* glsl */`
                 uniform float uTime;
@@ -2886,6 +2948,9 @@ export function createShaderSystem(simBus = SimBus) {
                 uniform vec3 uBoxSize;
                 uniform vec3 uWindOffset;
                 uniform float uRainIntensity;
+                uniform mat4 uCarInvMatrix;
+                uniform float uHasCarBox;
+                uniform float uCockpitView;
                 attribute float aEnd;
                 attribute float aSpeed;
                 attribute float aThickness;
@@ -2898,10 +2963,33 @@ export function createShaderSystem(simBus = SimBus) {
                     // Velocity-relative streak slant & stretch: parked = calm storm rain, 200 km/h = visceral rush!
                     vec3 velStretch = clamp(-uFocusVel * 0.042, vec3(-1.8), vec3(1.8));
                     vec3 streakVec = (uWindOffset * (0.70 + 0.65 * aThickness) + velStretch) * max(0.45, uRainIntensity);
-                    vec3 wp = uFocusPos + rel + streakVec * aEnd;
+                    vec3 wpStart = uFocusPos + rel;
+                    vec3 wp = wpStart + streakVec * aEnd;
+                    vec3 wpMid = wpStart + streakVec * 0.5;
 
-                    float camDist = length(wp - cameraPosition);
-                    float nearClipFade = smoothstep(1.1, 2.8, camDist);
+                    float camDist = length(wpMid - cameraPosition);
+                    float nearMin = mix(1.1, 2.25, uCockpitView);
+                    float nearMax = mix(2.8, 4.35, uCockpitView);
+                    float nearClipFade = smoothstep(nearMin, nearMax, camDist);
+
+                    // Car-local OBB cabin & roofline shield: keeps 100% of rain streaks OUTSIDE the cockpit!
+                    float cabinMask = 1.0;
+                    if (uHasCarBox > 0.5) {
+                        vec3 lp = (uCarInvMatrix * vec4(wpMid, 1.0)).xyz;
+                        vec3 lpEnd = (uCarInvMatrix * vec4(wp, 1.0)).xyz;
+                        // Standard car body shell exclusion
+                        bool inBody = abs(lp.x) < 1.18 && lp.z > -2.35 && lp.z < 2.35 && lp.y > -0.2 && lp.y < 1.56;
+                        bool endInBody = abs(lpEnd.x) < 1.14 && lpEnd.z > -2.30 && lpEnd.z < 2.30 && lpEnd.y > -0.2 && lpEnd.y < 1.54;
+                        // Extra cockpit roofline & windshield-header cone shield when seated in 1st-person
+                        bool inCockpitShield = (uCockpitView > 0.5) && (
+                            (abs(lp.x) < 1.55 && lp.z > -1.30 && lp.z < 2.15 && lp.y < 2.45) ||
+                            (abs(lpEnd.x) < 1.55 && lpEnd.z > -1.30 && lpEnd.z < 2.15 && lpEnd.y < 2.45)
+                        );
+                        if (inBody || endInBody || inCockpitShield) {
+                            cabinMask = 0.0;
+                        }
+                    }
+
                     float boxDist = length(rel.xz);
                     float distFade = 1.0 - smoothstep(halfB.x * 0.55, halfB.x * 0.98, boxDist);
                     float topFade = 1.0 - smoothstep(halfB.y * 0.62, halfB.y, rel.y);
@@ -2917,7 +3005,7 @@ export function createShaderSystem(simBus = SimBus) {
                         vBeamGlow = inCone * rangeFade;
                     }
 
-                    vAlpha = (0.30 + 0.70 * (1.0 - aEnd)) * nearClipFade * distFade * topFade * (0.50 + 0.50 * aThickness);
+                    vAlpha = (0.30 + 0.70 * (1.0 - aEnd)) * nearClipFade * cabinMask * distFade * topFade * (0.50 + 0.50 * aThickness);
                     gl_Position = projectionMatrix * modelViewMatrix * vec4(wp, 1.0);
                 }
             `,
@@ -2928,6 +3016,7 @@ export function createShaderSystem(simBus = SimBus) {
                 varying float vAlpha;
                 varying float vBeamGlow;
                 void main() {
+                    if (vAlpha < 0.004) discard;
                     vec3 c = uRainColor + vec3(0.46, 0.54, 0.68) * uLightningFlash + vec3(0.78, 0.70, 0.54) * vBeamGlow;
                     float a = clamp(vAlpha * (uOpacity + vBeamGlow * 0.42), 0.0, 0.92);
                     gl_FragColor = vec4(c, a);

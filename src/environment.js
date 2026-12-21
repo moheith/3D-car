@@ -5056,6 +5056,17 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
                         rainMat.uniforms.uHeadlightDir.value.set(simContext.headlightDir.x, simContext.headlightDir.y, simContext.headlightDir.z);
                     }
                 }
+                if (rainMat.uniforms.uCarInvMatrix && rainMat.uniforms.uHasCarBox) {
+                    if (simContext && simContext.carInvMatrix) {
+                        rainMat.uniforms.uCarInvMatrix.value.copy(simContext.carInvMatrix);
+                        rainMat.uniforms.uHasCarBox.value = 1.0;
+                    } else {
+                        rainMat.uniforms.uHasCarBox.value = 0.0;
+                    }
+                }
+                if (rainMat.uniforms.uCockpitView) {
+                    rainMat.uniforms.uCockpitView.value = (simContext && simContext.inCockpitView) ? 1.0 : 0.0;
+                }
                 // Rare gentle distant sheet-lightning pulse (~17s cycle, emits SIM_EVENTS.LIGHTNING for delayed rolling thunder!)
                 lightningTimer -= safeDt;
                 if (lightningTimer <= 0.0) {

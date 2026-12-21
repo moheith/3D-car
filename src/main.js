@@ -897,7 +897,7 @@ export async function init() {
             code === 'KeyW' || code === 'KeyA' || code === 'KeyS' || code === 'KeyD' ||
             code === 'ShiftLeft' || code === 'ShiftRight' || e.key === 'Shift' ||
             code === 'KeyE' || code === 'KeyQ' || code === 'KeyM' ||
-            code === 'KeyC' || code === 'KeyH' || code === 'KeyF' || code === 'KeyR' ||
+            code === 'KeyC' || code === 'KeyH' || code === 'KeyF' || code === 'KeyR' || code === 'KeyV' ||
             code === 'Digit1' || code === 'Digit2' || code === 'Digit3' || code === 'Digit4'
         );
         if (isMotionOrActionKey && document.activeElement && document.activeElement !== canvas && typeof document.activeElement.blur === 'function') {
@@ -912,6 +912,11 @@ export async function init() {
             cycleCamera();
         } else if (code === 'KeyH' || key === 'h') {
             toggleHood();
+        } else if (code === 'KeyV' || key === 'v') {
+            if (carEntity && typeof carEntity.toggleWipers === 'function') {
+                const wm = carEntity.toggleWipers();
+                hud.showBanner(`WIPERS: ${wm.toUpperCase()}`, '#38bdf8', 1.5);
+            }
         } else if (code === 'KeyF' || key === 'f') {
             togglePlayerMode();
         } else if (code === 'KeyR' || key === 'r') {
@@ -1034,6 +1039,7 @@ export async function init() {
     const _focusVelVec = new THREE.Vector3();
     const _hlOriginVec = new THREE.Vector3();
     const _hlDirVec = new THREE.Vector3();
+    const _carInvMat = new THREE.Matrix4();
 
     const _walkerObstacles = [];
     let totalTimeSec = 0.0;
@@ -1373,6 +1379,8 @@ export async function init() {
         } else {
             _focusVelVec.set(0, 0, 0);
         }
+        carEntity.carChassis.updateMatrixWorld(false);
+        _carInvMat.copy(carEntity.carChassis.matrixWorld).invert();
         _envContext.weather = busState.weather;
         _envContext.wheelPositions = wheels;
         _envContext.physicsState = physics.state;
@@ -1381,6 +1389,8 @@ export async function init() {
         _envContext.headlightsOn = Boolean(playerMode === 'driving' && (weatherPreset.headlightsOn || busState.headlightsOn));
         _envContext.headlightOrigin = _hlOriginVec;
         _envContext.headlightDir = _hlDirVec;
+        _envContext.carInvMatrix = _carInvMat;
+        _envContext.inCockpitView = (cameraMode === 'cockpit' && playerMode === 'driving');
         env.update(dt, focusPos, _envContext);
 
         shaderSystem.updateWeatherShaderUniforms(weatherPreset.wetness, totalTimeSec, null, busState.weather);
@@ -1522,7 +1532,8 @@ export async function init() {
             latG: physics.state.latG,
             speedNorm: clamp((physics.state.speedKmh - 95.0) / 225.0, 0.0, 1.0),
             totalTime: totalTimeSec,
-            weather: busState.weather
+            weather: busState.weather,
+            inCockpitView
         });
 
         // 9. Live Adaptive Auto-Scaler (FPS-cap aware & paused while Settings modal is open)
@@ -1702,6 +1713,8 @@ export async function init() {
         setSettings: (patch) => updateSettings(patch),
         openSettings: (open) => hud.openSettings(open),
         toggleHood: (open) => toggleHood(open),
+        toggleWipers: () => carEntity.toggleWipers?.(),
+        setWipersMode: (m) => carEntity.setWipersMode?.(m),
         togglePlayerMode: () => togglePlayerMode(),
         startRace: (opts) => startRace(opts),
         startFreeRoam: () => startFreeRoam(),

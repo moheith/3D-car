@@ -541,6 +541,86 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
     const swBaseQuat = new THREE.Quaternion();
     const decklidNodes = [];
     const fronthoodNodes = [];
+    const _chassisInvMat = new THREE.Matrix4();
+
+    // Articulated Bosch AeroTwin flat-blade wipers mounted cleanly on windshield plane
+    let wiperPlaneGroup = null;
+    let wiperPivotL = null;
+    let wiperPivotR = null;
+    let wiperMode = 'auto'; // 'auto' (active in Rain) | 'on' | 'off'
+    let wiperPhase = 0.0;
+    let wiperSweep = 0.0; // 0 = parked low along cowl, 1 = top of arc
+    let wiperDir = 1.0;
+
+    function buildArticulatedWipers() {
+        if (wiperPlaneGroup && wiperPlaneGroup.parent) {
+            wiperPlaneGroup.parent.remove(wiperPlaneGroup);
+        }
+        wiperPlaneGroup = new THREE.Group();
+        wiperPlaneGroup.name = 'windshieldWiperPlane';
+        // Exact front windshield cowl base & rake plane measured from apex_gt_master.glb
+        // Local +X = right, Local +Y = up windshield (0, 0.400, 0.916), Local -Z = outward normal
+        wiperPlaneGroup.position.set(0.0, 0.822, -1.118);
+        wiperPlaneGroup.rotation.x = 1.159;
+
+        const rubberMat = new THREE.MeshStandardMaterial({
+            name: 'ApexWiperRubber',
+            color: 0x0b0d11,
+            roughness: 0.78,
+            metalness: 0.08
+        });
+
+        function makeWiperAssembly(name, px, py, armLen, bladeLen) {
+            const pivot = new THREE.Group();
+            pivot.name = name;
+            pivot.position.set(px, py, -0.015);
+
+            // Cowl spindle cap
+            const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.024, 10), matWiperTrim);
+            cap.rotation.x = Math.PI * 0.5;
+            cap.position.set(0, 0, 0.004);
+            pivot.add(cap);
+
+            // Tapered stamped steel wiper arm extending along local +X
+            const arm = new THREE.Mesh(new THREE.BoxGeometry(armLen, 0.012, 0.010), matWiperTrim);
+            arm.position.set(armLen * 0.5, 0, -0.006);
+            pivot.add(arm);
+
+            // AeroTwin spoiler spine & curved rubber squeegee blade
+            const bladeStart = armLen - bladeLen * 0.52;
+            const spine = new THREE.Mesh(new THREE.BoxGeometry(bladeLen, 0.015, 0.011), matWiperTrim);
+            spine.position.set(bladeStart + bladeLen * 0.5, 0.002, -0.004);
+            pivot.add(spine);
+
+            const squeegee = new THREE.Mesh(new THREE.BoxGeometry(bladeLen * 0.98, 0.005, 0.008), rubberMat);
+            squeegee.position.set(bladeStart + bladeLen * 0.5, 0.002, 0.004);
+            pivot.add(squeegee);
+
+            // Rest angle (~176.5 deg = tucked sleekly along lower cowl toward -X)
+            pivot.rotation.z = 3.08;
+            return pivot;
+        }
+
+        // LHD Ferrari tandem parallel layout (zero collision, sweeps right across driver sightline!)
+        wiperPivotL = makeWiperAssembly('wiperPivot_Driver', -0.02, -0.02, 0.42, 0.46);
+        wiperPivotR = makeWiperAssembly('wiperPivot_Passenger', 0.54, -0.02, 0.37, 0.42);
+        wiperPlaneGroup.add(wiperPivotL, wiperPivotR);
+        carChassis.add(wiperPlaneGroup);
+    }
+
+    function setWipersMode(mode) {
+        const key = String(mode || 'auto').toLowerCase();
+        if (key === 'on' || key === 'off' || key === 'auto') {
+            wiperMode = key;
+        }
+        return wiperMode;
+    }
+
+    function toggleWipers() {
+        const order = ['auto', 'on', 'off'];
+        wiperMode = order[(order.indexOf(wiperMode) + 1) % order.length];
+        return wiperMode;
+    }
 
     function buildCrestEmblemTexture() {
         const surf = createCanvasSurface(256, 256);
@@ -951,6 +1031,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
             node.material = matTire;
         } else if (WIPER_TRIM_NAMES.has(name)) {
             node.material = matWiperTrim;
+            node.visible = false; // replaced by articulated working AeroTwin wipers in wiperPlaneGroup
         } else if (ROTOR_MESH_NAMES.has(name)) {
             node.material = matRotor;
         } else if (CALIPER_MESH_NAMES.has(name)) {
@@ -1057,7 +1138,7 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
             };
             const buckets = new Map();
             carModel.traverse((node) => {
-                if (!node.isMesh || !node.geometry || Array.isArray(node.material)) return;
+                if (!node.isMesh || !node.visible || !node.geometry || Array.isArray(node.material)) return;
                 if (isUnderSteering(node)) return;
                 const nm = node.name || '';
                 if (nm === 'body' || nm === 'interior_light' || HEADLIGHT_MESH_NAMES.has(nm) || TAILLIGHT_MESH_NAMES.has(nm) || BRAKELIGHT_MESH_NAMES.has(nm)) return;
@@ -1098,8 +1179,9 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
             // Keep individual meshes intact if any geometry attribute cannot merge cleanly
         }
 
-        // Mount live triple-screen analog+digital cockpit cluster inside dashboard binnacle
+        // Mount live triple-screen analog+digital cockpit cluster & articulated AeroTwin wipers
         buildCockpitCluster();
+        buildArticulatedWipers();
     }
 
     /**
@@ -1271,6 +1353,51 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         if (gpuClusterDisplay && clusterUpdatesEnabled) {
             gpuClusterDisplay.update(physicsState, isSliding, simState, busState, tireTempC);
         }
+
+        // Articulated twin windshield wipers (auto in Rain or manual KeyV) + glass droplet clearing uniforms
+        const rainActive = Boolean(WEATHER_PRESETS[weatherKey] && WEATHER_PRESETS[weatherKey].rainIntensity > 0.05);
+        const wipersWanted = wiperMode === 'on' || (wiperMode === 'auto' && rainActive);
+        if (wiperPivotL && wiperPivotR) {
+            const minAng = 1.36; // ~78 deg (top of sweep)
+            const maxAng = 3.08; // ~176.5 deg (parked sleekly along cowl)
+            if (wipersWanted) {
+                // Smooth realistic speed-sensitive sweep cadence (~0.85 Hz parked -> ~1.25 Hz at highway speed)
+                const sweepHz = 0.85 + clamp(speedKmh / 240.0, 0.0, 0.42);
+                const prevSin = Math.sin(wiperPhase);
+                wiperPhase = (wiperPhase + safeDt * sweepHz * Math.PI * 2.0) % (Math.PI * 2.0);
+                // Smooth asymmetric dwell at bottom cowl using shaped cosine
+                const rawWave = 0.5 - 0.5 * Math.cos(wiperPhase);
+                const prevSweep = wiperSweep;
+                wiperSweep = Math.pow(rawWave, 1.15);
+                wiperDir = (wiperSweep >= prevSweep) ? 1.0 : -1.0;
+                if (Math.abs(wiperSweep - prevSweep) < 1e-5) wiperDir = prevSin >= 0 ? 1.0 : -1.0;
+            } else if (wiperSweep > 0.002) {
+                // Smoothly park blades down along the cowl when turned off or rain stops
+                wiperSweep = Math.max(0.0, wiperSweep - safeDt * 2.4);
+                wiperDir = -1.0;
+                if (wiperSweep <= 0.002) {
+                    wiperSweep = 0.0;
+                    wiperPhase = 0.0;
+                }
+            }
+            const bladeAng = maxAng - wiperSweep * (maxAng - minAng);
+            wiperPivotL.rotation.z = bladeAng;
+            wiperPivotR.rotation.z = bladeAng;
+            // Subtle curved-windshield lift follow so rubber blade stays seated across the crown
+            const zLift = -0.015 - Math.sin(wiperSweep * Math.PI) * 0.009;
+            wiperPivotL.position.z = zLift;
+            wiperPivotR.position.z = zLift;
+        }
+        if (matGlass && matGlass.userData) {
+            if (matGlass.userData.uCarInvMatrix) {
+                carChassis.updateMatrixWorld(false);
+                _chassisInvMat.copy(carChassis.matrixWorld).invert();
+                matGlass.userData.uCarInvMatrix.value.copy(_chassisInvMat);
+            }
+            if (matGlass.userData.uWiperSweep) matGlass.userData.uWiperSweep.value = wiperSweep;
+            if (matGlass.userData.uWiperActive) matGlass.userData.uWiperActive.value = (wipersWanted || wiperSweep > 0.01) ? 1.0 : 0.0;
+            if (matGlass.userData.uWiperDir) matGlass.userData.uWiperDir.value = wiperDir;
+        }
     }
 
     let cockpitViewActive = false;
@@ -1335,6 +1462,9 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         exhaustAnchor,
         setCarColor,
         setHeadlightsOn,
+        setWipersMode,
+        toggleWipers,
+        getWipersState: () => ({ mode: wiperMode, sweep: wiperSweep }),
         setReflectionMap,
         setCockpitView,
         setQuality,

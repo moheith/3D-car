@@ -20,6 +20,7 @@ export const SpeedAberrationVignetteShader = {
         uSunsetMix: { value: 0.0 },
         uNightMix: { value: 0.0 },
         uCinemaGrade: { value: 0.0 },
+        uCockpitView: { value: 0.0 },
         uAspect: { value: 16.0 / 9.0 }
     },
     vertexShader: /* glsl */`
@@ -42,6 +43,7 @@ export const SpeedAberrationVignetteShader = {
         uniform float uSunsetMix;
         uniform float uNightMix;
         uniform float uCinemaGrade;
+        uniform float uCockpitView;
         uniform float uAspect;
 
         varying vec2 vUv;
@@ -65,10 +67,10 @@ export const SpeedAberrationVignetteShader = {
             vec2 dir = dist > 1e-4 ? (centered / dist) : vec2(0.0);
 
             // Heartfelt-inspired 2-layer outer-rim refractive camera lens teardrops, wet trails & speed airflow sweep
-            // Strictly active in genuine storm rain (uWetness > 0.45) and keeps center sightline crystal clear!
+            // Strictly active on EXTERIOR cameras in storm rain (disabled inside dry 1st-person cockpit roof!)
             vec2 sampleUv = vUv;
             float dropGlint = 0.0;
-            if (uWetness > 0.45 && dist > 0.34) {
+            if (uWetness > 0.45 && uCockpitView < 0.5 && dist > 0.34) {
                 float rainAmt = clamp((uWetness - 0.45) / 0.55, 0.0, 1.0);
                 float rimMask = smoothstep(0.34, 0.68, dist) * rainAmt;
                 // Gentle radial airflow sweep pushes drops outward at speed while gravity pulls down when slow

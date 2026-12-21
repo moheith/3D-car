@@ -794,6 +794,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             ['F', 'Exit / Enter Vehicle'],
             ['C', 'Cycle Camera View'],
             ['H', 'Open Engine Bay & Frunk'],
+            ['V', 'Windshield Wipers (Auto/On/Off)'],
             ['R', 'Reset Car to Track'],
             ['DRAG / SCROLL', 'Free Look Orbit / Zoom']
         ];
