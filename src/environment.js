@@ -4177,26 +4177,31 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     roadSplashGeo.attributes.position = baseDropQuad.attributes.position;
     roadSplashGeo.attributes.uv = baseDropQuad.attributes.uv;
     const roadSplashAnchors = new Float32Array(ROAD_SPLASH_COUNT * 3);
+    const roadSplashNormals = new Float32Array(ROAD_SPLASH_COUNT * 3);
     const roadSplashMeta = new Float32Array(ROAD_SPLASH_COUNT * 4);
     const roadSplashOffsetsX = new Float32Array(ROAD_SPLASH_COUNT);
     const roadSplashOffsetsZ = new Float32Array(ROAD_SPLASH_COUNT);
     for (let i = 0; i < ROAD_SPLASH_COUNT; i++) {
-        // Dense near car (4..18m), wider around track (18..34m)
+        // Dense near car (2.4..18m), wider around track (18..30m)
         const ang = seededRand(i * 5.3 + 0.4) * Math.PI * 2.0;
         const rad = 2.4 + Math.pow(seededRand(i * 8.7 + 1.1), 0.72) * 28.0;
         roadSplashOffsetsX[i] = Math.cos(ang) * rad;
         roadSplashOffsetsZ[i] = Math.sin(ang) * rad;
         roadSplashAnchors[i * 3] = roadSplashOffsetsX[i];
-        roadSplashAnchors[i * 3 + 1] = 0.02;
+        roadSplashAnchors[i * 3 + 1] = 0.012;
         roadSplashAnchors[i * 3 + 2] = roadSplashOffsetsZ[i];
+        roadSplashNormals[i * 3] = 0.0;
+        roadSplashNormals[i * 3 + 1] = 1.0;
+        roadSplashNormals[i * 3 + 2] = 0.0;
         roadSplashMeta[i * 4] = seededRand(i * 11.1);
-        roadSplashMeta[i * 4 + 1] = 2.2 + seededRand(i * 13.7) * 2.4;
-        roadSplashMeta[i * 4 + 2] = 0.075 + seededRand(i * 17.9) * 0.055;
+        roadSplashMeta[i * 4 + 1] = 2.4 + seededRand(i * 13.7) * 2.8;
+        roadSplashMeta[i * 4 + 2] = 0.026 + seededRand(i * 17.9) * 0.020;
         roadSplashMeta[i * 4 + 3] = seededRand(i * 21.3);
     }
     const roadSplashAnchorAttr = new THREE.InstancedBufferAttribute(roadSplashAnchors, 3);
     roadSplashAnchorAttr.setUsage(THREE.DynamicDrawUsage);
     roadSplashGeo.setAttribute('aAnchor', roadSplashAnchorAttr);
+    roadSplashGeo.setAttribute('aNormal', new THREE.InstancedBufferAttribute(roadSplashNormals, 3));
     roadSplashGeo.setAttribute('aSplashMeta', new THREE.InstancedBufferAttribute(roadSplashMeta, 4));
     roadSplashGeo.instanceCount = ROAD_SPLASH_COUNT;
     const roadSplashMat = (typeof hooks.createRainSplashMaterial === 'function')

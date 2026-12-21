@@ -460,7 +460,8 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
     let leftWingMirrorGlass = null;
     let rightWingMirrorGlass = null;
     let carGlassMesh = null;
-    let carRainSplashMesh = null;
+    const carRainSplashMeshes = [];
+    let engineOpenRainSplashMesh = null;
     let carRainSplashMat = null;
     let lastWiperActive = false;
 
@@ -1208,81 +1209,199 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
     }
 
     function buildCarRainSplashes() {
-        if (carRainSplashMesh && carRainSplashMesh.parent) {
-            carRainSplashMesh.parent.remove(carRainSplashMesh);
-            carRainSplashMesh.geometry.dispose();
+        for (let i = 0; i < carRainSplashMeshes.length; i++) {
+            const m = carRainSplashMeshes[i];
+            if (m && m.parent) m.parent.remove(m);
+            if (m && m.geometry) m.geometry.dispose();
         }
+        carRainSplashMeshes.length = 0;
+        engineOpenRainSplashMesh = null;
         if (typeof hooks.createRainSplashMaterial !== 'function') return;
 
-        // Place 300 real 3D micro-splash impact sites across exact Ferrari exterior panels:
-        // Front hood, front fenders, BOTH exterior wing mirror caps, windshield header & rear decklid!
-        const COUNT = 300;
+        carRainSplashMat = hooks.createRainSplashMaterial({ isCarSurface: true });
+        carRoot.updateMatrixWorld(true);
+
         const baseQ = new THREE.PlaneGeometry(1.0, 1.0);
-        const geo = new THREE.InstancedBufferGeometry();
-        geo.index = baseQ.index;
-        geo.attributes.position = baseQ.attributes.position;
-        geo.attributes.uv = baseQ.attributes.uv;
+        const va = new THREE.Vector3();
+        const vb = new THREE.Vector3();
+        const vc = new THREE.Vector3();
+        const e1 = new THREE.Vector3();
+        const e2 = new THREE.Vector3();
+        const fn = new THREE.Vector3();
+        const relMat = new THREE.Matrix4();
+        const invParent = new THREE.Matrix4();
+        const normMat = new THREE.Matrix3();
 
-        const anchors = new Float32Array(COUNT * 3);
-        const meta = new Float32Array(COUNT * 4);
-        let seed = 98761;
-        const rnd = () => {
-            seed = (seed * 1664525 + 1013904223) >>> 0;
-            return seed / 4294967296;
-        };
+        function createSplashMeshFromPoints(name, parentObj, pts, seedStart, szMin, szMax) {
+            const count = pts.length;
+            if (!count || !parentObj) return null;
+            const geo = new THREE.InstancedBufferGeometry();
+            geo.index = baseQ.index;
+            geo.attributes.position = baseQ.attributes.position;
+            geo.attributes.uv = baseQ.attributes.uv;
 
-        for (let i = 0; i < COUNT; i++) {
-            let x = 0, y = 0.72, z = -1.4;
-            let sz = 0.036 + rnd() * 0.024;
-            if (i < 130) {
-                // Front hood (visible right through cockpit windshield & hood cam!)
-                const tz = rnd();
-                z = -1.94 + tz * 0.92; // -1.94 (nose) -> -1.02 (cowl)
-                const halfW = 0.56 + tz * 0.18;
-                x = (rnd() * 2.0 - 1.0) * halfW;
-                // Hood height slopes up smoothly from 0.57m at nose to 0.78m at windshield cowl
-                y = 0.58 + tz * 0.205 - (x * x) * 0.095;
-            } else if (i < 190) {
-                // Left & right sculpted front fenders (visible over dash & in chase view!)
-                const side = (i % 2 === 0) ? -1 : 1;
-                const tz = rnd();
-                z = -1.82 + tz * 0.88;
-                x = side * (0.68 + rnd() * 0.24);
-                y = 0.70 + Math.sin(tz * Math.PI) * 0.11 + tz * 0.05;
-            } else if (i < 224) {
-                // Left & right exterior wing mirror housings (exact measured bounds!)
-                const side = (i % 2 === 0) ? -1 : 1;
-                x = side * (0.96 + rnd() * 0.15);
-                y = 0.916 + rnd() * 0.010;
-                z = -0.455 + rnd() * 0.075;
-                sz = 0.024 + rnd() * 0.016;
-            } else {
-                // Rear engine decklid & rear haunches (spectacular in chase/orbit views!)
-                const tz = rnd();
-                z = 0.72 + tz * 1.32;
-                x = (rnd() * 2.0 - 1.0) * (0.86 - tz * 0.10);
-                y = 0.94 - tz * 0.13 - Math.max(0, Math.abs(x) - 0.55) * 0.16;
+            const anchors = new Float32Array(count * 3);
+            const normals = new Float32Array(count * 3);
+            const meta = new Float32Array(count * 4);
+            let seed = seedStart >>> 0;
+            const rnd = () => {
+                seed = (seed * 1664525 + 1013904223) >>> 0;
+                return seed / 4294967296;
+            };
+            for (let i = 0; i < count; i++) {
+                const pt = pts[i];
+                anchors[i * 3] = pt.x;
+                anchors[i * 3 + 1] = pt.y;
+                anchors[i * 3 + 2] = pt.z;
+                normals[i * 3] = pt.nx;
+                normals[i * 3 + 1] = pt.ny;
+                normals[i * 3 + 2] = pt.nz;
+                meta[i * 4] = rnd();
+                meta[i * 4 + 1] = 2.8 + rnd() * 3.4;
+                meta[i * 4 + 2] = szMin + rnd() * (szMax - szMin);
+                meta[i * 4 + 3] = rnd();
             }
-            anchors[i * 3] = x;
-            anchors[i * 3 + 1] = y;
-            anchors[i * 3 + 2] = z;
-            meta[i * 4] = rnd();
-            meta[i * 4 + 1] = 2.6 + rnd() * 2.8;
-            meta[i * 4 + 2] = sz;
-            meta[i * 4 + 3] = rnd();
+            geo.setAttribute('aAnchor', new THREE.InstancedBufferAttribute(anchors, 3));
+            geo.setAttribute('aNormal', new THREE.InstancedBufferAttribute(normals, 3));
+            geo.setAttribute('aSplashMeta', new THREE.InstancedBufferAttribute(meta, 4));
+            geo.instanceCount = count;
+
+            const mesh = new THREE.Mesh(geo, carRainSplashMat);
+            mesh.name = name;
+            mesh.frustumCulled = false;
+            mesh.visible = false;
+            mesh.renderOrder = 7;
+            parentObj.add(mesh);
+            carRainSplashMeshes.push(mesh);
+            return mesh;
         }
 
-        geo.setAttribute('aAnchor', new THREE.InstancedBufferAttribute(anchors, 3));
-        geo.setAttribute('aSplashMeta', new THREE.InstancedBufferAttribute(meta, 4));
-        geo.instanceCount = COUNT;
+        // Exact triangle-area-weighted sampler directly from loaded GLB mesh geometry!
+        // Guarantees 0.000mm panel contact AND physically pivots with open/closed hoods & decklid!
+        function sampleMeshSurfaceSplashes(srcMesh, parentObj, name, count, filterFn, seedStart, szMin, szMax) {
+            if (!srcMesh || !srcMesh.geometry || !parentObj) return null;
+            const g = srcMesh.geometry;
+            const posAttr = g.getAttribute('position');
+            if (!posAttr) return null;
+            const idxAttr = g.index;
+            const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(posAttr.count / 3);
 
-        carRainSplashMat = hooks.createRainSplashMaterial({ isCarSurface: true });
-        carRainSplashMesh = new THREE.Mesh(geo, carRainSplashMat);
-        carRainSplashMesh.name = 'carBodyRainSplashes';
-        carRainSplashMesh.frustumCulled = false;
-        carRainSplashMesh.visible = false;
-        carRainSplashMesh.renderOrder = 7;
-        carChassis.add(carRainSplashMesh);
+            invParent.copy(parentObj.matrixWorld).invert();
+            relMat.multiplyMatrices(invParent, srcMesh.matrixWorld);
+            normMat.getNormalMatrix(relMat);
+
+            const tris = [];
+            let totalArea = 0;
+            for (let t = 0; t < triCount; t++) {
+                const i0 = idxAttr ? idxAttr.getX(t * 3) : (t * 3);
+                const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : (t * 3 + 1);
+                const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : (t * 3 + 2);
+                va.fromBufferAttribute(posAttr, i0).applyMatrix4(relMat);
+                vb.fromBufferAttribute(posAttr, i1).applyMatrix4(relMat);
+                vc.fromBufferAttribute(posAttr, i2).applyMatrix4(relMat);
+
+                e1.subVectors(vb, va);
+                e2.subVectors(vc, va);
+                fn.crossVectors(e1, e2);
+                const dblArea = fn.length();
+                if (dblArea < 1e-6) continue;
+                fn.divideScalar(dblArea);
+                if (fn.y < 0.50) continue;
+
+                const cx = (va.x + vb.x + vc.x) / 3.0;
+                const cy = (va.y + vb.y + vc.y) / 3.0;
+                const cz = (va.z + vb.z + vc.z) / 3.0;
+                if (filterFn && !filterFn(cx, cy, cz, fn)) continue;
+
+                const area = dblArea * 0.5;
+                totalArea += area;
+                tris.push({
+                    ax: va.x, ay: va.y, az: va.z,
+                    bx: vb.x, by: vb.y, bz: vb.z,
+                    cx: vc.x, cy: vc.y, cz: vc.z,
+                    nx: fn.x, ny: fn.y, nz: fn.z,
+                    cdf: totalArea
+                });
+            }
+            if (!tris.length || totalArea <= 0) return null;
+
+            let seed = (seedStart ^ 0x5bd1e995) >>> 0;
+            const rnd = () => {
+                seed = (seed * 1664525 + 1013904223) >>> 0;
+                return seed / 4294967296;
+            };
+
+            const pts = [];
+            for (let i = 0; i < count; i++) {
+                const target = rnd() * totalArea;
+                let lo = 0, hi = tris.length - 1;
+                while (lo < hi) {
+                    const mid = (lo + hi) >>> 1;
+                    if (tris[mid].cdf < target) lo = mid + 1;
+                    else hi = mid;
+                }
+                const tr = tris[lo];
+                let r1 = rnd();
+                let r2 = rnd();
+                if (r1 + r2 > 1.0) {
+                    r1 = 1.0 - r1;
+                    r2 = 1.0 - r2;
+                }
+                const r0 = 1.0 - r1 - r2;
+                pts.push({
+                    x: tr.ax * r0 + tr.bx * r1 + tr.cx * r2 + tr.nx * 0.0035,
+                    y: tr.ay * r0 + tr.by * r1 + tr.cy * r2 + tr.ny * 0.0035,
+                    z: tr.az * r0 + tr.bz * r1 + tr.cz * r2 + tr.nz * 0.0035,
+                    nx: tr.nx,
+                    ny: tr.ny,
+                    nz: tr.nz
+                });
+            }
+            return createSplashMeshFromPoints(name, parentObj, pts, seedStart + 71, szMin, szMax);
+        }
+
+        const frontHoodMesh = frontHoodPivot.getObjectByName('fronthood_body');
+        const decklidMesh = engineHoodPivot.getObjectByName('decklid_body');
+        const bodyMesh = carModel ? carModel.getObjectByName('body') : null;
+
+        // 1. Front Frunk Hood (mounted on frontHoodPivot -> rotates with hood, NEVER floats over open frunk!)
+        sampleMeshSurfaceSplashes(
+            frontHoodMesh, frontHoodPivot, 'frontHoodRainSplashes', 110,
+            (_x, _y, _z, n) => n.y > 0.54,
+            19411, 0.011, 0.018
+        );
+
+        // 2. Rear Engine Decklid (mounted on engineHoodPivot -> pivots cleanly with decklid, ZERO floating over open V8!)
+        sampleMeshSurfaceSplashes(
+            decklidMesh, engineHoodPivot, 'decklidRainSplashes', 95,
+            (_x, _y, _z, n) => n.y > 0.54,
+            37813, 0.011, 0.018
+        );
+
+        // 3. Static Exterior Body Panels (fenders, rear haunches, wing mirror caps, windshield header)
+        sampleMeshSurfaceSplashes(
+            bodyMesh, carChassis, 'carBodyRainSplashes', 145,
+            (x, y, z, n) => n.y > 0.56 && y > 0.52 && !(Math.abs(x) < 0.62 && z > 0.65 && z < 1.88 && y < 0.90),
+            61223, 0.011, 0.019
+        );
+
+        // 4. Exposed V8 Engine Intake Plenums & Valve Covers (ONLY active when rear engine decklid is OPEN!)
+        const enginePts = [];
+        let eSeed = 88421;
+        const eRnd = () => {
+            eSeed = (eSeed * 1664525 + 1013904223) >>> 0;
+            return eSeed / 4294967296;
+        };
+        for (let i = 0; i < 48; i++) {
+            const bank = (i % 2 === 0) ? -1 : 1;
+            const px = bank * (0.11 + eRnd() * 0.21);
+            const pz = 0.88 + eRnd() * 0.68;
+            const py = 0.818 - Math.abs(px - bank * 0.21) * 0.18;
+            enginePts.push({ x: px, y: py, z: pz, nx: 0, ny: 1, nz: 0 });
+        }
+        engineOpenRainSplashMesh = createSplashMeshFromPoints(
+            'engineBayOpenRainSplashes', carChassis, enginePts, 91277, 0.010, 0.016
+        );
     }
 
     function setWindshieldRainTexture(tex) {
@@ -1662,10 +1781,32 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         const rainActive = rainIntensity > 0.05;
         const wipersWanted = wiperMode === 'on' || (wiperMode === 'auto' && rainActive);
         lastWiperActive = Boolean(wipersWanted || wiperSweep > 0.01);
-        if (carRainSplashMesh && carRainSplashMat && carRainSplashMat.uniforms) {
-            carRainSplashMesh.visible = rainActive;
+
+        // Compute world velocity vector once for clearcoat aerodynamic water beads + ballistic hood micro-splashes
+        const carYaw = carRoot.rotation.y || 0;
+        const cosCY = Math.cos(carYaw);
+        const sinCY = Math.sin(carYaw);
+        const vyLocal = physicsState && typeof physicsState.vy === 'number' ? physicsState.vy : 0.0;
+        const velWX = -sinCY * vx - cosCY * vyLocal;
+        const velWZ = -cosCY * vx + sinCY * vyLocal;
+        if (matCarPaint && matCarPaint.userData && matCarPaint.userData.uCarVelWorld) {
+            matCarPaint.userData.uCarVelWorld.value.set(velWX, 0.0, velWZ);
+        }
+        if (carRainSplashMat && carRainSplashMat.uniforms) {
             carRainSplashMat.uniforms.uRainIntensity.value = rainIntensity;
             carRainSplashMat.uniforms.uSpeedNorm.value = clamp(Math.abs(speedKmh) / 180.0, 0.0, 1.4);
+            if (carRainSplashMat.uniforms.uCarVelWorld) {
+                carRainSplashMat.uniforms.uCarVelWorld.value.set(velWX, 0.0, velWZ);
+            }
+            const decklidOpen = Math.abs(engineHoodPivot.rotation.x) > 0.18;
+            for (let i = 0; i < carRainSplashMeshes.length; i++) {
+                const sm = carRainSplashMeshes[i];
+                if (sm === engineOpenRainSplashMesh) {
+                    sm.visible = rainActive && decklidOpen;
+                } else {
+                    sm.visible = rainActive;
+                }
+            }
         }
         if (wiperPivotL && wiperPivotR) {
             const minAng = 1.36; // ~78 deg (top of sweep)

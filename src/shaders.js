@@ -547,20 +547,23 @@ export function createShaderSystem(simBus = SimBus) {
             side: THREE.DoubleSide
         });
 
+        const uCarVelWorld = { value: new THREE.Vector3(0, 0, 0) };
         mat.userData.uTime = sharedUniforms.uTime;
         mat.userData.uWetness = sharedUniforms.uWetness;
         mat.userData.uWindStrength = sharedUniforms.uWindStrength;
         mat.userData.uSunsetMix = sharedUniforms.uSunsetMix;
         mat.userData.uCinemaGrade = sharedUniforms.uCinemaGrade;
-        mat.userData.shaderKey = 'apex_car_paint_v4';
+        mat.userData.uCarVelWorld = uCarVelWorld;
+        mat.userData.shaderKey = 'apex_car_paint_v5';
 
-        mat.customProgramCacheKey = () => 'apex_car_paint_v4';
+        mat.customProgramCacheKey = () => 'apex_car_paint_v5';
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
             shader.uniforms.uWindStrength = sharedUniforms.uWindStrength;
             shader.uniforms.uSunsetMix = sharedUniforms.uSunsetMix;
             shader.uniforms.uCinemaGrade = sharedUniforms.uCinemaGrade;
+            shader.uniforms.uCarVelWorld = uCarVelWorld;
 
             shader.vertexShader = shader.vertexShader
                 .replace(
@@ -569,12 +572,15 @@ export function createShaderSystem(simBus = SimBus) {
                     varying vec3 vPaintWorldPos;
                     varying vec3 vPaintWorldNormal;
                     varying vec3 vPaintLocalPos;
+                    varying vec3 vPaintLocalNormal;
+                    varying vec3 vPaintWorldFlow;
                     varying vec2 vPaintUv;`
                 )
                 .replace(
                     '#include <project_vertex>',
                     /* glsl */`#include <project_vertex>
                     vPaintLocalPos = transformed;
+                    vPaintLocalNormal = normalize(objectNormal);
                     vPaintUv = uv;
                     vec4 paintWp = vec4(transformed, 1.0);
                     #ifdef USE_INSTANCING
@@ -586,7 +592,9 @@ export function createShaderSystem(simBus = SimBus) {
                     #ifdef USE_INSTANCING
                         paintWn = mat3(instanceMatrix) * paintWn;
                     #endif
-                    vPaintWorldNormal = normalize(mat3(modelMatrix) * paintWn);`
+                    vPaintWorldNormal = normalize(mat3(modelMatrix) * paintWn);
+                    // World-space surface slope tangent (for gravity + airflow sliding beads)
+                    vPaintWorldFlow = vec3(0.0, -1.0, 0.0) - vPaintWorldNormal * (-vPaintWorldNormal.y);`
                 );
 
             shader.fragmentShader = shader.fragmentShader
@@ -598,9 +606,12 @@ export function createShaderSystem(simBus = SimBus) {
                     uniform float uWindStrength;
                     uniform float uSunsetMix;
                     uniform float uCinemaGrade;
+                    uniform vec3 uCarVelWorld;
                     varying vec3 vPaintWorldPos;
                     varying vec3 vPaintWorldNormal;
                     varying vec3 vPaintLocalPos;
+                    varying vec3 vPaintLocalNormal;
+                    varying vec3 vPaintWorldFlow;
                     varying vec2 vPaintUv;
 
                     vec2 hash22Paint(vec2 p) {
@@ -621,36 +632,123 @@ export function createShaderSystem(simBus = SimBus) {
                         return mix(mix(g00, g10, u.x), mix(g01, g11, u.x), u.y);
                     }
 
-                    // Dual-scale hydrophobic wax water beads (macro + fine micro-beads on top panels, aerodynamic runoff streaks on flanks)
-                    vec3 evalPaintRainBeads(vec3 localPos, vec3 worldNormal, float timeSec, float windStr, out float dropMask) {
-                        float upMask = smoothstep(0.24, 0.68, abs(worldNormal.y));
-                        float flowRate = 0.36 + windStr * 0.92;
+                    // Physically expanding concentric capillary rain-impact ripples on upward-facing wet clearcoat
+                    vec2 evalPaintImpactRipples(vec2 posXZ, float timeSec, out float rippleCrest) {
+                        vec2 grad = vec2(0.0);
+                        rippleCrest = 0.0;
+                        for (int layer = 0; layer < 2; layer++) {
+                            float fl = float(layer);
+                            vec2 p = posXZ * (layer == 0 ? 7.2 : 11.4) + vec2(fl * 4.37, fl * 2.91);
+                            vec2 cellId = floor(p);
+                            vec2 cellF = fract(p) - 0.5;
+                            vec2 rnd = hash22Paint(cellId + fl * 53.7);
+                            float freq = 0.90 + rnd.x * 0.95;
+                            float cyc = fract(timeSec * freq + rnd.y);
+                            float life = cyc / 0.54;
+                            if (life >= 1.0) continue;
+                            vec2 center = (hash22Paint(cellId + floor(timeSec * freq + rnd.y) * 19.1 + fl * 11.3) - 0.5) * 0.42;
+                            vec2 d = cellF - center;
+                            float r = length(d);
+                            float waveR = 0.04 + life * 0.42;
+                            float dr = r - waveR;
+                            float env = exp(-dr * dr * 195.0) * (1.0 - life) * smoothstep(0.0, 0.08, life);
+                            float osc = sin(dr * 46.0);
+                            float amp = env * (layer == 0 ? 1.0 : 0.72);
+                            vec2 rDir = d / max(r, 0.002);
+                            grad += rDir * (osc * amp * 0.72);
+                            rippleCrest = max(rippleCrest, abs(osc) * amp);
+                        }
+                        return grad;
+                    }
+
+                    // Real-world waxed clearcoat water beads + dual-phase gravity/airflow downhill sliding rivulets
+                    // Returns tangent-plane normal gradient (xy) and outputs bead coverage mask
+                    vec2 evalPaintWaterFilm(vec3 localPos, vec3 localN, vec3 worldN, vec3 carVelW, float timeSec, out float beadMask, out float rippleCrest) {
+                        vec3 wN = normalize(worldN);
+                        float upMask = smoothstep(0.28, 0.68, wN.y);
+                        float topMask = smoothstep(0.26, 0.65, abs(localN.y));
+
+                        // Compute exact surface-tangent gravity + aerodynamic airflow in car-local XZ / side space
+                        vec3 aeroW = -carVelW;
+                        float speedMs = length(carVelW);
+                        // In local space (car nose = -Z, rear = +Z, up = +Y):
+                        // Gravity pulls down local slope; airflow pushes backward (+Z) proportional to v^2!
+                        vec3 lN = normalize(localN);
+                        vec3 rawForceL = vec3(0.0, -0.92, 0.0) + vec3(0.0, 0.0, clamp(speedMs * speedMs * 0.0055, 0.0, 4.2));
+                        vec3 surfFlowL = rawForceL - lN * dot(rawForceL, lN);
+                        float flowSpd = clamp(length(surfFlowL), 0.05, 3.6);
+
+                        // Dual-phase flow crossfade (zero stretching over arbitrary time!)
+                        float ph0 = fract(timeSec * 0.24);
+                        float ph1 = fract(timeSec * 0.24 + 0.5);
+                        float w0 = 1.0 - abs(2.0 * ph0 - 1.0);
+                        float w1 = 1.0 - w0;
+
                         vec2 gradSum = vec2(0.0);
                         float maskSum = 0.0;
 
-                        for (int k = 0; k < 2; k++) {
-                            float fk = float(k);
-                            float topScale = (k == 0) ? 32.0 : 68.0;
-                            float sideX = (k == 0) ? 20.0 : 42.0;
-                            vec2 uvTop = localPos.xz * topScale;
-                            vec2 uvSide = vec2((localPos.x + localPos.z) * sideX, localPos.y * (12.0 + fk * 14.0) + timeSec * flowRate * (1.0 - fk * 0.4));
-                            vec2 cellUv = mix(uvSide, uvTop, upMask);
+                        // 1. Sliding heavy gravity/airflow beads with thin glossy trailing rivulet tracks
+                        vec2 baseCoord = mix(vec2(localPos.z + localPos.x * 0.45, localPos.y), localPos.xz, topMask);
+                        vec2 flow2D = mix(vec2(surfFlowL.z, surfFlowL.y), surfFlowL.xz, topMask);
+                        float f2Len = length(flow2D);
+                        vec2 flowDir2 = (f2Len > 0.001) ? (flow2D / f2Len) : vec2(0.0, -1.0);
+                        vec2 flowPerp2 = vec2(-flowDir2.y, flowDir2.x);
 
-                            vec2 cellId = floor(cellUv);
-                            vec2 cellF = fract(cellUv) - 0.5;
-                            vec2 rnd = hash22Paint(cellId + fk * 37.3);
-                            if (rnd.x < 0.22 + fk * 0.08) continue;
-                            vec2 offset = cellF - (rnd - 0.5) * 0.46;
-                            offset.y *= mix(0.56, 1.0, upMask); // elongated droplets on vertical flanks
-                            float dist = length(offset);
-                            float rad = (0.14 + 0.14 * fract(rnd.x * 17.3)) * (k == 0 ? 1.0 : 0.85);
-                            float dm = smoothstep(rad, rad * 0.22, dist);
-                            float weight = (k == 0) ? 1.0 : 0.58;
-                            gradSum += (offset / max(rad, 0.001)) * dm * weight;
-                            maskSum = max(maskSum, dm * weight);
+                        for (int ph = 0; ph < 2; ph++) {
+                            float phase = (ph == 0) ? ph0 : ph1;
+                            float pw = (ph == 0) ? w0 : w1;
+                            vec2 slideUv = (baseCoord - flow2D * (phase * 0.19)) * 22.0;
+                            vec2 cid = floor(slideUv);
+                            vec2 cf = fract(slideUv) - 0.5;
+                            vec2 rnd = hash22Paint(cid + float(ph) * 41.7);
+                            if (rnd.x < 0.34) continue;
+                            // Organic sinusoidal stick-slip meander perpendicular to downhill slope
+                            float meander = sin(phase * 10.5 + rnd.y * 6.283) * 0.065;
+                            vec2 cOff = cf - (rnd - 0.5) * 0.42 - flowPerp2 * meander;
+                            float along = dot(cOff, flowDir2);
+                            float across = dot(cOff, flowPerp2);
+                            float elong = clamp(1.0 + flowSpd * 0.42, 1.0, 2.15);
+                            // Teardrop head (along > 0 = plump nose, along < 0 = tapering wet wake!)
+                            float taper = mix(1.0, 1.48, smoothstep(0.05, -0.35, along));
+                            vec2 shaped = vec2(across * taper, along / elong);
+                            float dist = length(shaped);
+                            float rad = 0.14 + 0.11 * fract(rnd.x * 19.3);
+                            float dm = smoothstep(rad, rad * 0.18, dist);
+                            // Thin wet rivulet trail right behind the moving bead
+                            float trail = smoothstep(rad * 0.48, rad * 0.12, abs(across))
+                                        * smoothstep(-rad * 2.4, -rad * 0.15, along)
+                                        * smoothstep(0.08, -0.05, along) * 0.42;
+                            float totalM = max(dm, trail) * pw;
+                            vec2 localG = (cOff / max(rad, 0.001)) * dm * pw * 0.92;
+                            localG += flowPerp2 * sign(across) * trail * pw * 0.38;
+                            gradSum += localG;
+                            maskSum = max(maskSum, totalM);
                         }
-                        dropMask = clamp(maskSum, 0.0, 1.0);
-                        return vec3(gradSum, 1.0);
+
+                        // 2. Clinging hydrophobic micro-beads on waxed clearcoat (sharp tiny specular domes!)
+                        vec2 microUv = baseCoord * 64.0;
+                        vec2 mId = floor(microUv);
+                        vec2 mF = fract(microUv) - 0.5;
+                        vec2 mR = hash22Paint(mId + 87.3);
+                        if (mR.x > 0.32) {
+                            vec2 mOff = mF - (mR - 0.5) * 0.48;
+                            float mRad = 0.11 + 0.10 * fract(mR.y * 17.7);
+                            float mD = length(mOff);
+                            float mM = smoothstep(mRad, mRad * 0.22, mD);
+                            gradSum += (mOff / max(mRad, 0.001)) * mM * 0.52;
+                            maskSum = max(maskSum, mM * 0.65);
+                        }
+
+                        // 3. Expanding concentric raindrop impact ripples ONLY on upward-facing exposed panels!
+                        rippleCrest = 0.0;
+                        if (upMask > 0.02) {
+                            vec2 ripGrad = evalPaintImpactRipples(localPos.xz, timeSec, rippleCrest);
+                            gradSum += ripGrad * upMask * 0.85;
+                            rippleCrest *= upMask;
+                        }
+
+                        beadMask = clamp(maskSum, 0.0, 1.0);
+                        return clamp(gradSum, vec2(-1.15), vec2(1.15));
                     }`
                 )
                 .replace(
@@ -688,19 +786,29 @@ export function createShaderSystem(simBus = SimBus) {
                     }
 
                     // Wet darkening & slick sheen during rain
-                    diffuseColor.rgb *= mix(1.0, 0.88, clamp(uWetness, 0.0, 1.0) * 0.55);
+                    diffuseColor.rgb *= mix(1.0, 0.86, clamp(uWetness, 0.0, 1.0) * 0.55);
 
                     #ifdef USE_CLEARCOAT
                     vec2 peelGrad = evalClearcoatPeelGrad(vPaintLocalPos.xz * 6.5 + vPaintLocalPos.xy * 4.5);
                     clearcoatNormal = normalize(clearcoatNormal + vec3(peelGrad * 0.0085, 0.0));
                     if (uWetness > 0.45) {
                         float dropMask = 0.0;
-                        vec3 bead = evalPaintRainBeads(vPaintLocalPos, vPaintWorldNormal, uTime, uWindStrength, dropMask);
+                        float ripCrest = 0.0;
+                        vec2 waterGrad = evalPaintWaterFilm(vPaintLocalPos, vPaintLocalNormal, vPaintWorldNormal, uCarVelWorld, uTime, dropMask, ripCrest);
                         float wetR = clamp((uWetness - 0.45) / 0.55, 0.0, 1.0);
-                        float beadAmp = wetR * 0.52;
-                        clearcoatNormal = normalize(clearcoatNormal + vec3(bead.x * beadAmp, bead.y * beadAmp, 0.0));
-                        // Crisp wet sky/floodlight pinhole glint on bead crests
-                        diffuseColor.rgb += vec3(0.10, 0.12, 0.14) * dropMask * wetR * 0.12;
+                        // Distance anti-aliasing prevents far-away sparkling aliasing while keeping close-ups razor crisp!
+                        float rainAa = 1.0 - smoothstep(0.35, 1.35, length(fwidth(vPaintLocalPos.xz * 26.0)));
+                        float amp = wetR * (0.46 * rainAa + 0.12);
+                        // Build world-tangent perturbation and rotate into view space for true physical sky/light ripples!
+                        vec3 wN = normalize(vPaintWorldNormal);
+                        vec3 refAxis = (abs(wN.y) > 0.72) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+                        vec3 wT = normalize(cross(refAxis, wN));
+                        vec3 wB = normalize(cross(wN, wT));
+                        vec3 worldPerturb = (wT * waterGrad.x + wB * waterGrad.y) * amp;
+                        vec3 viewPerturb = mat3(viewMatrix) * worldPerturb;
+                        clearcoatNormal = normalize(clearcoatNormal + viewPerturb);
+                        // Delicate physical specular lift on capillary ripple crests & bead rims (zero chalky white spots!)
+                        diffuseColor.rgb += vec3(0.05, 0.06, 0.08) * (ripCrest * 0.35 + dropMask * 0.08) * wetR * rainAa;
                     }
                     #endif`
                 )
@@ -3534,7 +3642,7 @@ export function createShaderSystem(simBus = SimBus) {
     }
 
     // ------------------------------------------------------------------------
-    // N3. 3D WATER IMPACT MICRO-SPLASH CROWNS (CAR HOOD, MIRRORS & WET ASPHALT)
+    // N3. PHYSICAL BALLISTIC WATER MICRO-SPLASH DROPLETS (CAR PANELS & WET ASPHALT)
     // ------------------------------------------------------------------------
     function createRainSplashMaterial({ isCarSurface = false } = {}) {
         return new THREE.ShaderMaterial({
@@ -3545,15 +3653,18 @@ export function createShaderSystem(simBus = SimBus) {
                 uWindStrength: sharedUniforms.uWindStrength,
                 uRainIntensity: { value: 1.0 },
                 uSpeedNorm: { value: 0.0 },
+                uCarVelWorld: { value: new THREE.Vector3(0, 0, 0) },
                 uIsCarSurface: { value: isCarSurface ? 1.0 : 0.0 }
             },
             vertexShader: /* glsl */`
                 uniform float uTime;
                 uniform float uRainIntensity;
                 uniform float uSpeedNorm;
+                uniform vec3 uCarVelWorld;
                 uniform float uIsCarSurface;
 
                 attribute vec3 aAnchor;
+                attribute vec3 aNormal;
                 attribute vec4 aSplashMeta; // (phaseOffset, cycleFreq, size, seed)
 
                 varying vec2 vUv;
@@ -3565,9 +3676,13 @@ export function createShaderSystem(simBus = SimBus) {
                     vUv = uv;
                     vSeed = aSplashMeta.w;
                     float cycle = fract(uTime * aSplashMeta.y + aSplashMeta.x);
-                    float activeFrac = clamp(0.32 + uRainIntensity * 0.34, 0.25, 0.72);
+                    float activeFrac = clamp(0.24 + uRainIntensity * 0.26, 0.18, 0.54);
                     vLife = cycle / activeFrac;
-                    if (vLife > 1.0 || uRainIntensity < 0.05) {
+
+                    // Cull inactive cycles AND undersides of raised/tilted hoods where worldNormal.y <= 0.22!
+                    vec3 worldN = normalize(mat3(modelMatrix) * aNormal);
+                    float exposure = (uIsCarSurface > 0.5) ? smoothstep(0.18, 0.45, worldN.y) : 1.0;
+                    if (vLife > 1.0 || uRainIntensity < 0.05 || exposure < 0.02) {
                         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
                         vFade = 0.0;
                         return;
@@ -3578,52 +3693,77 @@ export function createShaderSystem(simBus = SimBus) {
                     vec3 toCam = cameraPosition - wpBase;
                     float dist = length(toCam);
                     vec3 fwd = toCam / max(dist, 0.001);
-                    vec3 upVec = vec3(0.0, 1.0, 0.0);
-                    vec3 right = normalize(cross(upVec, fwd));
+                    vec3 upAxis = (uIsCarSurface > 0.5) ? normalize(mix(vec3(0.0, 1.0, 0.0), worldN, 0.55)) : vec3(0.0, 1.0, 0.0);
+                    vec3 right = cross(upAxis, fwd);
+                    float rLen = length(right);
+                    right = (rLen > 0.001) ? (right / rLen) : vec3(1.0, 0.0, 0.0);
 
-                    float sz = aSplashMeta.z * mix(0.55, 1.45, sqrt(vLife));
-                    float hopY = sin(vLife * 3.14159) * sz * 0.72;
+                    // Crisp real-world 1-2cm splash footprint on car paint / 2.5-4.5cm on wet tarmac
+                    float sz = aSplashMeta.z * mix(0.65, 1.28, sqrt(vLife));
+                    // Aerodynamic slipstream blows rebounding droplets backward along relative airflow
                     vec3 windBlow = (uIsCarSurface > 0.5)
-                        ? normalize(mat3(modelMatrix) * vec3(0.0, 0.0, 1.0)) * (vLife * uSpeedNorm * 0.14)
-                        : vec3(-0.04, 0.0, 0.01) * vLife;
+                        ? (-uCarVelWorld * (0.0032 * vLife))
+                        : vec3(-0.022, 0.0, 0.006) * vLife;
 
-                    vec3 wp = wpBase + windBlow + right * ((uv.x - 0.5) * sz) + upVec * (uv.y * sz * 0.85 + hopY * 0.35);
-                    float maxDist = (uIsCarSurface > 0.5) ? 26.0 : 34.0;
-                    vFade = (1.0 - smoothstep(maxDist * 0.45, maxDist, dist)) * smoothstep(0.0, 0.12, vLife) * (1.0 - smoothstep(0.55, 1.0, vLife));
+                    vec3 wp = wpBase + windBlow + right * ((uv.x - 0.5) * sz) + upAxis * (uv.y * sz * 0.92);
+                    float maxDist = (uIsCarSurface > 0.5) ? 18.0 : 28.0;
+                    float distFade = 1.0 - smoothstep(maxDist * 0.42, maxDist, dist);
+                    vFade = exposure * distFade * smoothstep(0.0, 0.08, vLife) * (1.0 - smoothstep(0.62, 1.0, vLife));
                     gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
                 }
             `,
             fragmentShader: /* glsl */`
                 uniform float uRainIntensity;
+                uniform float uIsCarSurface;
                 varying vec2 vUv;
                 varying float vLife;
                 varying float vSeed;
                 varying float vFade;
 
                 void main() {
-                    if (vFade < 0.008) discard;
+                    if (vFade < 0.01) discard;
+                    // p.x in [-1, 1], p.y in [0, 1] above exact surface impact point
                     vec2 p = vec2((vUv.x - 0.5) * 2.0, vUv.y);
-                    float spread = 0.25 + vLife * 0.65;
-                    float crownH = sin(vLife * 3.14159) * 0.52;
-                    float crownArc = exp(-pow((p.y - crownH * (0.4 + 0.6 * abs(p.x))) / 0.16, 2.0))
-                                   * exp(-pow((abs(p.x) - spread * 0.55) / 0.26, 2.0));
 
-                    float drops = 0.0;
-                    for (int k = 0; k < 3; k++) {
-                        float fk = float(k) - 1.0;
-                        float angX = fk * (0.48 + 0.22 * fract(vSeed * (3.7 + float(k) * 2.1)));
-                        float velY = 0.88 + 0.28 * fract(vSeed * (7.3 + float(k) * 4.9));
-                        vec2 dp = vec2(angX * vLife * 1.15, velY * vLife - 0.85 * vLife * vLife);
-                        float d = length(p - dp);
-                        drops += smoothstep(0.11, 0.025, d);
+                    // 1. Razor-thin specular base meniscus ring ONLY right at initial impact (vLife 0..0.34, ZERO fuzzy white puff!)
+                    float ringLife = clamp(vLife / 0.34, 0.0, 1.0);
+                    float ringR = 0.08 + ringLife * 0.62;
+                    float ringEnv = (1.0 - ringLife) * (1.0 - ringLife);
+                    float baseRing = exp(-pow((abs(p.x) - ringR) / 0.045, 2.0))
+                                   * exp(-pow((p.y - 0.045) / 0.032, 2.0)) * ringEnv;
+
+                    // 2. Five crisp ballistic micro-droplets arcing up and falling cleanly under gravity (y = vy*t - 0.5*g*t^2)
+                    float dropMask = 0.0;
+                    float glint = 0.0;
+                    for (int k = 0; k < 5; k++) {
+                        float fk = float(k);
+                        float h1 = fract(vSeed * (13.7 + fk * 7.31) + fk * 0.19);
+                        float h2 = fract(vSeed * (29.3 + fk * 11.17) + fk * 0.37);
+                        float dirX = mix(-0.88, 0.88, (fk + 0.2 + 0.6 * h1) / 5.0);
+                        float vx = dirX * (0.72 + 0.38 * h2);
+                        float vy = 1.48 + 0.62 * h1;
+                        // True parabolic ballistic arc under gravity!
+                        vec2 dp = vec2(vx * vLife, vy * vLife - 1.72 * vLife * vLife);
+                        if (dp.y < 0.01) continue;
+                        vec2 dd = p - dp;
+                        // Tiny crisp liquid bead (elongated subtly along instantaneous velocity tangent)
+                        float rDot = 0.036 + 0.018 * h2;
+                        float d = length(dd);
+                        float m = smoothstep(rDot, rDot * 0.25, d);
+                        dropMask = max(dropMask, m);
+                        // Upper-left specular pinhole highlight on each micro-droplet
+                        float hi = smoothstep(rDot * 0.65, 0.0, length(dd - vec2(-rDot * 0.25, rDot * 0.30)));
+                        glint = max(glint, hi);
                     }
 
-                    float shape = clamp(crownArc * 0.65 + drops * 0.95, 0.0, 1.0);
-                    if (shape < 0.03) discard;
+                    float shape = max(dropMask, baseRing * 0.72);
+                    if (shape < 0.04) discard;
 
-                    vec3 col = mix(vec3(0.72, 0.82, 0.94), vec3(1.05, 1.10, 1.18), drops);
-                    float a = clamp(shape * vFade * uRainIntensity * 0.56, 0.0, 0.72);
-                    gl_FragColor = vec4(col, a);
+                    // Physical translucent water color: cool steel-sky refraction + crisp jewel specular highlight (NO milky cartoon puffs!)
+                    vec3 waterBody = mix(vec3(0.42, 0.50, 0.60), vec3(0.92, 0.96, 1.04), clamp(glint * 0.85 + baseRing * 0.35, 0.0, 1.0));
+                    float baseOp = (uIsCarSurface > 0.5) ? 0.52 : 0.44;
+                    float a = clamp(shape * vFade * uRainIntensity * baseOp, 0.0, 0.68);
+                    gl_FragColor = vec4(waterBody, a);
                 }
             `,
             transparent: true,
