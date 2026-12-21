@@ -831,7 +831,8 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             ['medium', 'MED'],
             ['high', 'HIGH'],
             ['ultra', 'ULTRA'],
-            ['god', '✦ GOD']
+            ['god', '✦ GOD'],
+            ['overdrive', '⚡ OVERDRIVE']
         ];
         els.presetBtns = {};
         for (const [pKey, pLabel] of presetDefs) {
@@ -924,13 +925,14 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         postGrp.append(bloomBtn, smaaBtn, speedFxBtn, cinemaBtn);
         postRow.append(postHead, postGrp);
 
-        // Shadows Resolution
+        // Shadows Resolution (up to 4096px for high-end GPUs!)
         const shadowCtrl = makeSegRow('Shadow Map', [
             { val: 0, label: 'OFF' },
             { val: 512, label: '512' },
             { val: 1024, label: '1024' },
             { val: 2048, label: '2048' },
-            { val: 3072, label: '3072' }
+            { val: 3072, label: '3072' },
+            { val: 4096, label: '4096' }
         ], (v) => emitPatch({ shadows: v > 0, shadowSize: v, shadowMapSize: v }), '1024');
 
         // Shadow Update Rate
@@ -960,18 +962,23 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             { val: 1.0, label: '100%' }
         ], (v) => emitPatch({ crowdDensity: v, crowdDrawDist: v <= 0 ? 0 : (v < 0.5 ? 110 : (v < 0.8 ? 165 : 220)) }), '100%');
 
-        // Rain & View Distance
-        const rainCtrl = makeSegRow('Rain Streaks', [
-            { val: 0.25, label: 'LOW' },
-            { val: 0.55, label: 'MED' },
-            { val: 1.0, label: 'HIGH' }
-        ], (v) => emitPatch({ rainScale: v }), 'HIGH');
+        // Volumetric Rain & Refractive Glass Physics Quality
+        const rainCtrl = makeSegRow('Volumetric Rain & Glass', [
+            { val: 'low', label: 'LOW' },
+            { val: 'medium', label: 'MED' },
+            { val: 'high', label: 'HIGH' },
+            { val: 'ultra', label: 'MAX' }
+        ], (v) => {
+            const scaleMap = { low: 0.25, medium: 0.55, high: 1.0, ultra: 1.8 };
+            emitPatch({ rainQuality: v, rainScale: scaleMap[v] ?? 1.0 });
+        }, 'HIGH');
 
         const farCtrl = makeSegRow('View Distance', [
             { val: 850, label: '850m' },
             { val: 1200, label: '1200m' },
             { val: 1600, label: '1600m' },
-            { val: 2200, label: '2200m' }
+            { val: 2200, label: '2200m' },
+            { val: 2600, label: '2600m' }
         ], (v) => emitPatch({ cameraFar: v }), '1600m');
 
         gfxCol.append(resRow, postRow, shadowCtrl.row, shadowRateCtrl.row, treeCtrl.row, crowdCtrl.row, rainCtrl.row, farCtrl.row);
@@ -1002,7 +1009,8 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             { val: 0, label: 'OFF' },
             { val: 10, label: '10Hz' },
             { val: 20, label: '20Hz' },
-            { val: 30, label: '30Hz' }
+            { val: 30, label: '30Hz' },
+            { val: 60, label: '60Hz' }
         ], (v) => emitPatch({ cockpitHudHz: v }), '20Hz');
 
         const reflCtrl = makeSegRow('Car Paint Reflections', [
@@ -1022,6 +1030,12 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             { val: false, label: 'SCREEN (FAST)' },
             { val: true, label: 'PLANAR (GOD)' }
         ], (v) => emitPatch({ roadReflections: Boolean(v) }), 'FAST');
+
+        const mirrorCtrl = makeSegRow('Live Car Mirrors', [
+            { val: 'off', label: 'CHROME' },
+            { val: 'high', label: 'LIVE (HIGH)' },
+            { val: 'ultra', label: 'LIVE (ULTRA)' }
+        ], (v) => emitPatch({ liveMirrors: v }), 'LIVE');
 
         // WebGL GPU Selector Box
         const gpuBox = el('div', { className: 'apex-gpu-box' });
@@ -1061,7 +1075,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         gpuApplyRow.append(gpuNote, gpuApplyBtn);
         gpuBox.append(gpuHead, gpuGrp, gpuApplyRow);
 
-        hwCol.append(fpsCapCtrl.row, aiCtrl.row, cpuCtrl.row, cockpitCtrl.row, reflCtrl.row, grassCtrl.row, roadReflCtrl.row, gpuBox);
+        hwCol.append(fpsCapCtrl.row, aiCtrl.row, cpuCtrl.row, cockpitCtrl.row, reflCtrl.row, grassCtrl.row, roadReflCtrl.row, mirrorCtrl.row, gpuBox);
         setGrid.append(gfxCol, hwCol);
 
         // Footer: Live Hardware & Draw-Call Telemetry + Actions
@@ -1112,6 +1126,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
         els.reflCtrl = reflCtrl;
         els.grassCtrl = grassCtrl;
         els.roadReflCtrl = roadReflCtrl;
+        els.mirrorCtrl = mirrorCtrl;
         els.gpuHighBtn = gpuHighBtn;
         els.gpuLowBtn = gpuLowBtn;
         els.gpuApplyBtn = gpuApplyBtn;
@@ -1162,7 +1177,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             lastSyncedSettings = { ...settings };
             const mode = settings.mode || 'auto';
             const tier = settings.tier || settings.id || 'high';
-            const tierLabels = { potato: 'POTATO', low: 'LOW', medium: 'MED', high: 'HIGH', ultra: 'ULTRA', god: 'GOD', custom: 'CUSTOM' };
+            const tierLabels = { potato: 'POTATO', low: 'LOW', medium: 'MED', high: 'HIGH', ultra: 'ULTRA', god: 'GOD', overdrive: 'OVERDRIVE', custom: 'CUSTOM' };
             const badgeText = mode === 'auto'
                 ? `AUTO • ${tierLabels[tier] || String(tier).toUpperCase()}`
                 : (mode === 'custom' ? 'CUSTOM' : (tierLabels[mode] || String(mode).toUpperCase()));
@@ -1173,7 +1188,7 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             if (els.presetBtns) {
                 for (const [k, btn] of Object.entries(els.presetBtns)) {
                     btn.classList.remove('active', 'active-gold');
-                    if (mode === k) btn.classList.add(k === 'god' ? 'active-gold' : 'active');
+                    if (mode === k) btn.classList.add((k === 'god' || k === 'overdrive') ? 'active-gold' : 'active');
                 }
             }
 
@@ -1219,9 +1234,14 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             syncSegActive(els.crowdCtrl, cDens, 'active', 0.08);
             if (els.crowdCtrl) els.crowdCtrl.valEl.textContent = cDens <= 0.01 ? 'OFF' : `${Math.round(cDens * 100)}%`;
 
-            const rScale = clamp(finiteOr(settings.rainScale, 1.0), 0.15, 1.0);
-            syncSegActive(els.rainCtrl, rScale, 'active', 0.12);
-            if (els.rainCtrl) els.rainCtrl.valEl.textContent = `${Math.round(rScale * 100)}%`;
+            const rQual = (settings.rainQuality === 'low' || settings.rainQuality === 'medium' || settings.rainQuality === 'high' || settings.rainQuality === 'ultra')
+                ? settings.rainQuality
+                : ((settings.rainScale ?? 1.0) > 1.2 ? 'ultra' : ((settings.rainScale ?? 1.0) < 0.4 ? 'low' : ((settings.rainScale ?? 1.0) < 0.8 ? 'medium' : 'high')));
+            syncSegActive(els.rainCtrl, rQual, rQual === 'ultra' ? 'active-gold' : 'active', 0);
+            if (els.rainCtrl) {
+                els.rainCtrl.valEl.textContent = rQual === 'ultra' ? 'DRIVECLUB MAX' : rQual.toUpperCase();
+                els.rainCtrl.valEl.className = rQual === 'ultra' ? 'apex-set-val gold' : 'apex-set-val';
+            }
 
             const cFar = Math.round(finiteOr(settings.cameraFar, 1600));
             syncSegActive(els.farCtrl, cFar, 'active', 60);
@@ -1262,6 +1282,15 @@ export function createHudController(simBus = SimBus, callbacks = {}) {
             if (els.roadReflCtrl) {
                 els.roadReflCtrl.valEl.textContent = rRefl ? 'PLANAR' : 'FAST';
                 els.roadReflCtrl.valEl.className = rRefl ? 'apex-set-val gold' : 'apex-set-val';
+            }
+
+            const mirMode = (settings.liveMirrors === 'off' || settings.liveMirrors === 'high' || settings.liveMirrors === 'ultra')
+                ? settings.liveMirrors
+                : 'high';
+            syncSegActive(els.mirrorCtrl, mirMode, mirMode === 'ultra' ? 'active-gold' : (mirMode === 'high' ? 'active-sky' : 'active'), 0);
+            if (els.mirrorCtrl) {
+                els.mirrorCtrl.valEl.textContent = mirMode === 'ultra' ? '1024px 60Hz' : (mirMode === 'high' ? '512px 30Hz' : 'CHROME');
+                els.mirrorCtrl.valEl.className = mirMode === 'ultra' ? 'apex-set-val gold' : 'apex-set-val';
             }
 
             if (settings.gpuPreference === 'low-power' || settings.gpuPreference === 'high-performance') {

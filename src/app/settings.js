@@ -7,8 +7,8 @@
 import { GRAPHICS_PRESETS } from '../core/constants.js';
 import { clamp } from '../core/math.js';
 
-export const QUALITY_CYCLE = Object.freeze(['auto', 'god', 'ultra', 'high', 'medium', 'low', 'potato']);
-export const TIER_ORDER = Object.freeze(['potato', 'low', 'medium', 'high', 'ultra', 'god']);
+export const QUALITY_CYCLE = Object.freeze(['auto', 'overdrive', 'god', 'ultra', 'high', 'medium', 'low', 'potato']);
+export const TIER_ORDER = Object.freeze(['potato', 'low', 'medium', 'high', 'ultra', 'god', 'overdrive']);
 export const QUALITY_STORAGE_KEY = 'apex_sovereign_quality';
 export const SETTINGS_STORAGE_KEY = 'apex_sovereign_settings_v2';
 
@@ -62,6 +62,9 @@ export function classifyHardwareTier(adapterLabel) {
     ) {
         return 'low';
     }
+    if (/rtx\s*(40[89]0|50[89]0)|radeon\s*rx\s*(7900|90[789]0)|apple m[3-9].*(max|ultra)/i.test(raw)) {
+        return 'god';
+    }
     if (/rtx\s*(30|40|50)\d\d|radeon\s*rx\s*(6[7-9]|7[7-9]|8|9)\d\d|apple m[3-9].*(pro|max|ultra)/i.test(raw)) {
         return 'ultra';
     }
@@ -90,6 +93,15 @@ export function normalizeSettings(raw, fallbackTier = 'medium', gpuPreference = 
     const shadowSize = shadows ? Math.round(reqShadow) : 0;
     const treeDensity = clamp(typeof base.treeDensity === 'number' ? base.treeDensity : 1.0, 0.0, 1.0);
 
+    const liveMirrors = (base.liveMirrors === 'off' || base.liveMirrors === 'high' || base.liveMirrors === 'ultra')
+        ? base.liveMirrors
+        : (tier === 'potato' || tier === 'low' ? 'off' : (tier === 'overdrive' ? 'ultra' : 'high'));
+    const rainQuality = (base.rainQuality === 'low' || base.rainQuality === 'medium' || base.rainQuality === 'high' || base.rainQuality === 'ultra')
+        ? base.rainQuality
+        : (tier === 'overdrive' ? 'ultra' : (tier === 'potato' || tier === 'low' ? 'low' : (tier === 'medium' ? 'medium' : 'high')));
+    const cubeSize = (base.cubeSize === 512 || tier === 'overdrive') ? 512 : 256;
+    const planarScale = clamp(typeof base.planarScale === 'number' ? base.planarScale : (tier === 'overdrive' ? 0.72 : 0.40), 0.30, 0.75);
+
     return {
         ...base,
         mode,
@@ -103,19 +115,23 @@ export function normalizeSettings(raw, fallbackTier = 'medium', gpuPreference = 
         speedFx,
         cinemaGrade,
         realtimeReflections,
+        cubeSize,
         roadReflections,
+        planarScale,
+        liveMirrors,
+        rainQuality,
         grassDensity,
         postMode,
         shadows,
-        shadowSize,
-        shadowMapSize: shadowSize,
+        shadowSize: clamp(shadowSize, 0, 4096),
+        shadowMapSize: clamp(shadowSize, 0, 4096),
         shadowRateHz: clamp(Math.round(typeof base.shadowRateHz === 'number' ? base.shadowRateHz : 30), 10, 60),
         treeDensity,
         treeOuterVisible: Boolean(base.treeOuterVisible) && treeDensity > 0.001,
         crowdDensity: clamp(typeof base.crowdDensity === 'number' ? base.crowdDensity : 1.0, 0.0, 1.0),
         crowdDrawDist: typeof base.crowdDrawDist === 'number' ? Math.max(0, base.crowdDrawDist) : 220,
         aiCount: Math.round(clamp(typeof base.aiCount === 'number' ? base.aiCount : 4, 0, 4)),
-        rainScale: clamp(typeof base.rainScale === 'number' ? base.rainScale : 1.0, 0.15, 1.0),
+        rainScale: clamp(typeof base.rainScale === 'number' ? base.rainScale : 1.0, 0.15, 1.8),
         cameraFar: clamp(Math.round(typeof base.cameraFar === 'number' ? base.cameraFar : 1600), 600, 2600),
         fpsCap: Math.round(clamp(typeof base.fpsCap === 'number' ? base.fpsCap : 60, 0, 240)),
         cpuMode: base.cpuMode === 'eco' ? 'eco' : 'full',

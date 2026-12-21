@@ -162,6 +162,7 @@ export async function init() {
 
     let cubeRenderTarget = null;
     let cubeCamera = null;
+    let cubeCurrentSize = 0;
     let cubeReflectTimer = 0.25;
     let cubeFaceCursor = 0;
     let cubeLastBakeX = 1e9;
@@ -236,16 +237,18 @@ export async function init() {
         }
     }
 
-    function ensureCubeReflectionProbe(enabled) {
+    function ensureCubeReflectionProbe(enabled, reqCubeSize = 256) {
         if (!enabled) {
             if (carEntity && typeof carEntity.setReflectionMap === 'function') {
                 carEntity.setReflectionMap(null, Boolean(activeSettings && activeSettings.cinemaGrade));
             }
             return;
         }
-        const created = !cubeRenderTarget;
-        if (created) {
-            cubeRenderTarget = new THREE.WebGLCubeRenderTarget(256, {
+        const targetSize = reqCubeSize >= 512 ? 512 : 256;
+        if (!cubeRenderTarget || cubeCurrentSize !== targetSize) {
+            if (cubeRenderTarget) cubeRenderTarget.dispose();
+            if (cubeCamera && cubeCamera.parent) cubeCamera.parent.remove(cubeCamera);
+            cubeRenderTarget = new THREE.WebGLCubeRenderTarget(targetSize, {
                 type: THREE.HalfFloatType,
                 generateMipmaps: true,
                 minFilter: THREE.LinearMipmapLinearFilter
@@ -254,6 +257,7 @@ export async function init() {
             cubeCamera = new THREE.CubeCamera(0.4, 900, cubeRenderTarget);
             cubeCamera.name = 'carRealtimeReflectionProbe';
             scene.add(cubeCamera);
+            cubeCurrentSize = targetSize;
             cubeReflectTimer = 1.0;
             cubeFaceCursor = 0;
             cubeDirtyFaces = true;
@@ -635,7 +639,7 @@ export async function init() {
         if (windshieldRain && typeof windshieldRain.setQuality === 'function') {
             windshieldRain.setQuality(activeSettings.rainQuality || (activeSettings.tier === 'overdrive' ? 'ultra' : 'high'));
         }
-        ensureCubeReflectionProbe(activeSettings.realtimeReflections);
+        ensureCubeReflectionProbe(activeSettings.realtimeReflections, activeSettings.cubeSize || 256);
         ensureMirrorRenderTarget(resolveMirrorQuality(activeSettings));
         if (aiRacers && typeof aiRacers.setQuality === 'function') {
             aiRacers.setQuality(activeSettings);

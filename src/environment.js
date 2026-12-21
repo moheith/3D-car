@@ -4679,11 +4679,23 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
             curtainGeo.instanceCount = Math.min(RAIN_CURTAIN_COUNT, Math.max(12, Math.round(34 * rainScale)));
         }
         rainGeo.instanceCount = activeRainCount;
+
+        // Scale planar road reflection resolution dynamically (up to 1024x576 in OVERDRIVE!)
+        const nextPlanarScale = clamp(typeof preset.planarScale === 'number' ? preset.planarScale : 0.40, 0.30, 0.75);
+        if (Math.abs(nextPlanarScale - activePlanarScale) > 0.04) {
+            activePlanarScale = nextPlanarScale;
+            if (planarReflRT) {
+                planarReflRT.dispose();
+                planarReflRT = null;
+            }
+            planarForceRefresh = true;
+        }
     }
 
-    // Half-Res Planar Road Reflection Pass (oblique near-plane clip, zero per-frame heap allocation)
+    // Scalable Planar Road Reflection Pass (oblique near-plane clip, zero per-frame heap allocation)
     let planarReflEnabled = false;
     let planarReflRT = null;
+    let activePlanarScale = 0.40;
     let planarForceRefresh = true;
     let planarFrameCounter = 0;
     const _lastPlanarCamPos = new THREE.Vector3(1e9, 1e9, 1e9);
@@ -4747,8 +4759,10 @@ export function createEnvironment(scene, renderer, simBus = SimBus, shaderHooks 
     function ensurePlanarRT() {
         if (planarReflRT || !renderer || typeof THREE.WebGLRenderTarget !== 'function') return planarReflRT;
         const size = renderer.getSize(new THREE.Vector2());
-        const rw = clamp(Math.round((size.x || 1280) * 0.36), 256, 512);
-        const rh = clamp(Math.round((size.y || 720) * 0.36), 144, 288);
+        const maxW = activePlanarScale >= 0.60 ? 1024 : 512;
+        const maxH = activePlanarScale >= 0.60 ? 576 : 288;
+        const rw = clamp(Math.round((size.x || 1280) * activePlanarScale), 256, maxW);
+        const rh = clamp(Math.round((size.y || 720) * activePlanarScale), 144, maxH);
         planarReflRT = new THREE.WebGLRenderTarget(rw, rh, {
             minFilter: THREE.LinearFilter,
             magFilter: THREE.LinearFilter,
