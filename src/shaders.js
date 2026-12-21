@@ -879,9 +879,9 @@ export function createShaderSystem(simBus = SimBus) {
         mat.userData.uHasDropMap = uHasDropMap;
         mat.userData.uRefractActive = uRefractActive;
         mat.userData.uResolution = uResolution;
-        mat.userData.shaderKey = 'apex_car_glass_v5';
+        mat.userData.shaderKey = 'apex_car_glass_v6';
 
-        mat.customProgramCacheKey = () => 'apex_car_glass_v5';
+        mat.customProgramCacheKey = () => 'apex_car_glass_v6';
         mat.onBeforeCompile = (shader) => {
             shader.uniforms.uTime = sharedUniforms.uTime;
             shader.uniforms.uWetness = sharedUniforms.uWetness;
@@ -1037,57 +1037,85 @@ export function createShaderSystem(simBus = SimBus) {
                     float upLift = smoothstep(-0.2, 0.85, vGlassWorldNormal.y);
                     outgoingLight += glassSky * skyLift * (0.14 + 0.16 * upLift);
 
-                    // TRUE LIVE SCENE OPTICAL DROPLET REFRACTION + WIPER MIST CONTRAST!
+                    // TRUE LIVE SCENE OPTICAL DROPLET REFRACTION + VIEW-AWARE CRYSTAL-CLEAR EXTERIOR WATER BEADS!
                     if (uRefractActive > 0.5 && uWetness > 0.44) {
                         vec2 screenUv = gl_FragCoord.xy / max(uResolution, vec2(1.0));
-                        float nLen = length(gDropNormal);
-                        float dropCov = smoothstep(0.035, 0.26, gDropThick);
+                        // Smoothly saturate combined droplet normal to unit hemisphere (eliminates black normal-overlap explosions!)
+                        float rawNLen = length(gDropNormal);
+                        float satLen = rawNLen / (1.0 + rawNLen * 0.45);
+                        vec2 nDir = (rawNLen > 0.001) ? (gDropNormal / rawNLen) : vec2(0.0, 1.0);
+                        vec2 nClamped = nDir * satLen;
+                        float dropCov = smoothstep(0.045, 0.24, gDropThick);
 
                         // 1. Subtle blurred condensation film ONLY on unwiped wet glass (crystal-clear inside wiped wiper arc!)
-                        float mistCov = smoothstep(0.14, 0.92, gMistFilm) * mix(0.28, 0.56, uCockpitView);
+                        float mistCov = smoothstep(0.16, 0.94, gMistFilm) * mix(0.14, 0.48, uCockpitView);
                         vec3 refrCol = outgoingLight;
                         float outA = diffuseColor.a;
 
                         if (mistCov > 0.01 && dropCov < 0.98) {
-                            float blurR = 0.0038 * gMistFilm;
+                            float blurR = 0.0032 * gMistFilm;
                             vec3 mistBlur = (
                                 texture2D(tScene, clamp(screenUv + vec2( blurR,  blurR), 0.002, 0.998)).rgb +
                                 texture2D(tScene, clamp(screenUv + vec2(-blurR,  blurR), 0.002, 0.998)).rgb +
                                 texture2D(tScene, clamp(screenUv + vec2( blurR, -blurR), 0.002, 0.998)).rgb +
                                 texture2D(tScene, clamp(screenUv + vec2(-blurR, -blurR), 0.002, 0.998)).rgb
                             ) * 0.25;
-                            vec3 mistTinted = mistBlur * vec3(0.95, 0.97, 1.02) + vec3(0.018, 0.024, 0.034) * gMistFilm;
+                            vec3 mistTinted = mistBlur * vec3(0.95, 0.97, 1.02) + vec3(0.014, 0.019, 0.028) * gMistFilm;
                             refrCol = mix(outgoingLight, mistTinted, mistCov);
-                            outA = max(outA, mistCov * 0.72);
+                            outA = max(outA, mistCov * mix(0.32, 0.68, uCockpitView));
                         }
 
-                        // 2. Crystal-Clear Liquid Water Bead Optical Refraction (bends & magnifies live headlights/rivals/track!)
+                        // 2. Physically Accurate Liquid Water Beads (separate optical response for Inside Cockpit vs Outside View!)
                         if (dropCov > 0.008) {
-                            vec2 refrVec = -gDropNormal * (0.026 + 0.012 * min(gDropThick, 1.0));
-                            float rCh = texture2D(tScene, clamp(screenUv + refrVec * 1.04, 0.002, 0.998)).r;
-                            float gCh = texture2D(tScene, clamp(screenUv + refrVec,        0.002, 0.998)).g;
-                            float bCh = texture2D(tScene, clamp(screenUv + refrVec * 0.96, 0.002, 0.998)).b;
-                            vec3 beadRefr = vec3(rCh, gCh, bCh);
+                            float edgeRim = smoothstep(0.32, 0.88, satLen);
+                            float meniscus = smoothstep(0.55, 0.94, satLen);
+                            float domeZ = sqrt(max(0.04, 1.0 - min(satLen * satLen, 0.96)));
+                            // Water-air Schlick Fresnel (F0 = 0.02 for IOR 1.333) across curved hemispherical bead!
+                            float waterFresnel = 0.02 + 0.98 * pow(1.0 - domeZ, 3.2);
 
-                            // Crystal-clear optical meniscus: thin dark edge rim + sharp pinpoint jewel glint (NO milky white snow domes!)
-                            vec2 nDir = gDropNormal / max(nLen, 0.001);
-                            float rimMask = smoothstep(0.28, 0.92, nLen) * dropCov;
-                            float edgeMeniscus = smoothstep(0.45, 0.95, nLen) * dropCov;
-                            float bottomShadow = smoothstep(0.05, 0.85, dot(nDir, vec2(0.22, -0.97))) * edgeMeniscus;
-                            float topPinpoint = pow(max(0.0, dot(nDir, normalize(vec2(-0.36, 0.93)))), 9.5) * rimMask;
-                            float bottomCaustic = pow(max(0.0, dot(nDir, normalize(vec2(0.32, -0.94)))), 4.2) * rimMask;
+                            // Overcast rain sky / sunset / night environmental dome color reflected on the bead crest
+                            vec3 rainSkyTop = mix(vec3(0.44, 0.52, 0.62), vec3(0.96, 0.66, 0.42), clamp(uSunsetMix, 0.0, 1.0));
+                            rainSkyTop = mix(rainSkyTop, vec3(0.16, 0.22, 0.34), clamp(uNightMix, 0.0, 1.0));
+                            vec3 rainSkyHi  = rainSkyTop * 1.65 + vec3(0.14, 0.16, 0.20);
 
-                            vec3 beadLit = beadRefr * (1.04 - bottomShadow * 0.24 - edgeMeniscus * 0.08);
-                            vec3 glintCol = mix(vec3(0.90, 0.96, 1.06), vec3(1.10, 0.88, 0.64), clamp(uSunsetMix, 0.0, 1.0));
-                            beadLit += glintCol * topPinpoint * 0.42;
-                            beadLit += beadRefr * bottomCaustic * 0.34;
+                            // Crisp optical highlights: upper-left sky specular pinpoint + lower-right inverted internal caustic
+                            float topSpec = pow(max(0.0, dot(nDir, normalize(vec2(-0.34, 0.94)))), 10.0) * edgeRim;
+                            float botCaustic = pow(max(0.0, dot(nDir, normalize(vec2(0.28, -0.96)))), 3.6) * edgeRim;
+                            float upperDome = smoothstep(-0.15, 0.85, nDir.y) * edgeRim;
 
-                            refrCol = mix(refrCol, beadLit, dropCov);
-                            outA = max(outA, dropCov * 0.94);
+                            if (uCockpitView > 0.5) {
+                                // INSIDE 1ST-PERSON COCKPIT: Driveclub convex optical lens refraction + inverted horizon lensing!
+                                vec2 refrVec = -nClamped * (0.022 + 0.010 * min(gDropThick, 1.0));
+                                float rCh = texture2D(tScene, clamp(screenUv + refrVec * 1.035, 0.002, 0.998)).r;
+                                float gCh = texture2D(tScene, clamp(screenUv + refrVec,         0.002, 0.998)).g;
+                                float bCh = texture2D(tScene, clamp(screenUv + refrVec * 0.965, 0.002, 0.998)).b;
+                                vec3 beadRefr = vec3(rCh, gCh, bCh);
+
+                                // Subtle dark top meniscus contact ring + bright focused lower caustic + jewel pinpoint glint
+                                vec3 beadLit = beadRefr * (1.03 - meniscus * 0.16);
+                                beadLit = mix(beadLit, rainSkyTop * 0.85 + beadRefr * 0.45, waterFresnel * 0.28);
+                                beadLit += (beadRefr * 0.38 + rainSkyTop * 0.22) * botCaustic;
+                                beadLit += rainSkyHi * topSpec * 0.42;
+
+                                refrCol = mix(refrCol, beadLit, dropCov);
+                                outA = max(outA, dropCov * 0.92);
+                            } else {
+                                // OUTSIDE CAR VIEW: Crystal-clear transparent water beads reflecting bright sky/lights (ZERO black/muddy stains!)
+                                vec2 refrVec = -nClamped * (0.0065 + 0.0030 * min(gDropThick, 1.0));
+                                vec3 bgClean = texture2D(tScene, clamp(screenUv + refrVec, 0.002, 0.998)).rgb;
+                                // Blend clean refracted interior with crisp IOR-1.33 hemispherical sky reflection + sparkling crest
+                                vec3 beadExt = bgClean * (1.0 - meniscus * 0.12);
+                                beadExt = mix(beadExt, rainSkyTop * 1.15, clamp(waterFresnel * 0.58 + upperDome * 0.26, 0.0, 0.78));
+                                beadExt += rainSkyHi * topSpec * 0.72;
+                                beadExt += (bgClean * 0.26 + rainSkyTop * 0.34) * botCaustic;
+
+                                refrCol = mix(refrCol, beadExt, dropCov);
+                                outA = max(outA, dropCov * 0.78);
+                            }
                         }
 
                         outgoingLight = refrCol;
-                        diffuseColor.a = clamp(outA, 0.03, 0.98);
+                        diffuseColor.a = clamp(outA, 0.03, 0.96);
                     }
                     #include <opaque_fragment>`
                 );

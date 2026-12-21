@@ -1,33 +1,28 @@
 /**
  * @file src/rain/windshield-rain.js
- * @description Driveclub / CSP-Grade Persistent Windshield Water Physics & GPU Normal-Thickness FBO.
+ * @description Driveclub / GT7-Grade Persistent Windshield Water Physics & 1024x512 GPU Normal-Thickness FBO.
  *
- * Simulates hundreds of real physical water droplets + wake trails + impact splashes on the curved
- * windshield plane (exact matching coordinates with `entities.js` articulated AeroTwin wipers!):
- *   - Gravity pulls beads DOWN when parked/slow (`0-50 km/h`)
- *   - Aerodynamic airflow pushes beads UP & OUTWARD toward the A-pillars at highway/race speeds
- *   - Cornering lateral-G (`latG`) slides beads SIDEWAYS across the glass
- *   - Surface-tension sticking, rain mass growth, meandering rivulet wobble & wake micro-beads
- *   - Exact continuous swept-arc collision with BOTH articulated AeroTwin wiper blades:
- *     pushes swept droplets into a glistening curved bow-wave water ridge along the rubber blade
- *     and carves a crystal-clear dry arc behind the squeegee!
+ * Simulates physically accurate liquid water beads, coalescence/merging, stick-slip hesitation,
+ * continuous glossy wet rivulets & AeroTwin wiper bow-waves across the curved Ferrari windshield:
+ *   - 24x14 spatial hash grid performs REAL physical droplet coalescence (moving drops absorb
+ *     smaller neighbors, gain mass/momentum, and surge down or up the glass without overlapping artifacts!)
+ *   - Full 4-vector real-world forces: Gravity (-v), quadratic curved aerodynamic slipstream (+v & outward
+ *     toward A-pillars), longitudinal braking/acceleration inertia (lonG), and lateral cornering (latG)
+ *   - Organic stick-slip surface tension hesitation & meandering sinusoidal rivulet trails
+ *   - Physically round 1.54:1 aspect ratio matching true 1.48m x 0.96m curved windshield dimensions
+ *     (zero stretched pills when viewed from outside!)
+ *   - Exact continuous swept-arc collision with BOTH articulated Bosch AeroTwin wiper blades
  *
- * Renders all droplets + wiper bow-wave + persistent wet-mist film into a lightweight 512x256
- * HalfFloat GPU FBO (`0` Canvas2D CPU->GPU sync stalls; ~0.15ms/frame).
- *
- * Output RGBA texture channels (UV matches windshield wiper plane: u in [0,1] -> wx in [-0.72,+0.72],
- * v in [0,1] -> wy in [-0.06,+0.72]):
- *   - R: signed optical dome normal X (packed in [-1, 1] HalfFloat, or biased) -> stored as [-1..1] raw in HalfFloat!
- *   - G: signed optical dome normal Y ([-1..1])
- *   - B: droplet optical thickness / refractive lens mask (`0..1+`)
+ * Output RGBA HalfFloat FBO (1024x512):
+ *   - R: signed optical dome normal X (clamped smoothly in glass shader)
+ *   - G: signed optical dome normal Y
+ *   - B: optical liquid thickness / dome height (`0..1+`)
  *   - A: unwiped fine micro-mist film (`0..1`, wiped instantaneously to `0` behind blades!)
  */
 
 import * as THREE from '../../lib/three.module.min.js';
 import { clamp } from '../core/math.js';
 
-// Windshield UV mapping in wiper-plane coordinates (matching entities.js buildArticulatedWipers!)
-// Covers 100% of curved Ferrari windshield from cowl (wy=-0.04) all the way to roof header (wy=+0.92)!
 export const WINDSHIELD_UV_BOUNDS = Object.freeze({
     minX: -0.74,
     maxX: 0.74,
@@ -35,16 +30,28 @@ export const WINDSHIELD_UV_BOUNDS = Object.freeze({
     maxY: 0.92,
     pivotL: Object.freeze({ x: -0.02, y: -0.02, rMin: 0.08, rMax: 0.635 }),
     pivotR: Object.freeze({ x: 0.54, y: -0.02, rMin: 0.08, rMax: 0.575 }),
-    minAng: 1.36, // top of sweep (~78 deg)
-    maxAng: 3.08  // parked low along cowl (~176.5 deg)
+    minAng: 1.36,
+    maxAng: 3.08
 });
 
-const TEX_W = 512;
-const TEX_H = 384;
-const MAX_HERO_DROPS = 580;
-const MAX_WAKE_DROPS = 560;
-const MAX_RIDGE_DROPS = 140;
+// Physical UV aspect ratio: 1.48m wide / 0.96m tall = 1.5417 -> circular drops on 3D glass!
+const GLASS_ASPECT = (WINDSHIELD_UV_BOUNDS.maxX - WINDSHIELD_UV_BOUNDS.minX) /
+                     (WINDSHIELD_UV_BOUNDS.maxY - WINDSHIELD_UV_BOUNDS.minY);
+
+const TEX_W = 1024;
+const TEX_H = 512;
+const MIST_W = 512;
+const MIST_H = 256;
+
+const MAX_HERO_DROPS = 520;
+const MAX_WAKE_DROPS = 720;
+const MAX_RIDGE_DROPS = 150;
 const TOTAL_SPRITES = MAX_HERO_DROPS + MAX_WAKE_DROPS + MAX_RIDGE_DROPS;
+
+// Spatial hash grid for zero-GC real physical droplet coalescence/merging
+const GRID_COLS = 24;
+const GRID_ROWS = 14;
+const GRID_CELLS = GRID_COLS * GRID_ROWS;
 
 function wxToU(wx) {
     return (wx - WINDSHIELD_UV_BOUNDS.minX) / (WINDSHIELD_UV_BOUNDS.maxX - WINDSHIELD_UV_BOUNDS.minX);
@@ -79,7 +86,7 @@ export function createWindshieldRainSystem(renderer) {
     }
 
     // ------------------------------------------------------------------------
-    // 1. PERSISTENT WIPER WET-MIST PING-PONG FBO (256x128 RGBA8 -> ultra-fast!)
+    // 1. PERSISTENT WIPER WET-MIST PING-PONG FBO (512x256 RGBA8)
     // ------------------------------------------------------------------------
     const mistOpts = {
         minFilter: THREE.LinearFilter,
@@ -88,10 +95,10 @@ export function createWindshieldRainSystem(renderer) {
         stencilBuffer: false,
         generateMipmaps: false
     };
-    let mistReadRT = new THREE.WebGLRenderTarget(256, 128, mistOpts);
-    let mistWriteRT = new THREE.WebGLRenderTarget(256, 128, mistOpts);
+    let mistReadRT = new THREE.WebGLRenderTarget(MIST_W, MIST_H, mistOpts);
+    let mistWriteRT = new THREE.WebGLRenderTarget(MIST_W, MIST_H, mistOpts);
 
-    // Main combined droplet normal + thickness + mist FBO (512x256 HalfFloat for signed normals!)
+    // Main combined droplet normal + thickness + mist FBO (1024x512 HalfFloat for razor-sharp optics!)
     const dropRT = new THREE.WebGLRenderTarget(TEX_W, TEX_H, {
         type: THREE.HalfFloatType,
         minFilter: THREE.LinearFilter,
@@ -104,7 +111,6 @@ export function createWindshieldRainSystem(renderer) {
 
     const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
-    // 1A. Persistent Wet-Mist & Wiper Swept-Arc Update Pass
     const mistUniforms = {
         tPrevMist: { value: mistReadRT.texture },
         uDt: { value: 0.016 },
@@ -148,20 +154,17 @@ export function createWindshieldRainSystem(renderer) {
                 float mist = prev.r;
                 float edgeRidge = prev.g;
 
-                // Map UV back to exact full-height wiper-plane coordinates (m)
                 float wx = mix(-0.74, 0.74, vUv.x);
                 float wy = mix(-0.04, 0.92, vUv.y);
 
-                // Rain steadily re-wets the glass; dry weather evaporates mist cleanly
                 if (uRainIntensity > 0.01) {
-                    float speck = 0.72 + 0.56 * hash12(floor(vUv * 120.0) + floor(uTime * 14.0));
-                    mist = min(1.0, mist + uDt * uRainIntensity * 0.22 * speck);
+                    float speck = 0.72 + 0.56 * hash12(floor(vUv * 180.0) + floor(uTime * 14.0));
+                    mist = min(1.0, mist + uDt * uRainIntensity * 0.20 * speck);
                 } else {
                     mist = max(0.0, mist - uDt * 1.6);
                 }
-                edgeRidge = max(0.0, edgeRidge - uDt * 0.55);
+                edgeRidge = max(0.0, edgeRidge - uDt * 0.52);
 
-                // Exact continuous swept sector wiping for BOTH articulated AeroTwin wipers (ZERO spoked ghosts!)
                 if (uWiperActive > 0.5) {
                     float aLo = min(uPrevAng, uCurAng) - 0.036;
                     float aHi = max(uPrevAng, uCurAng) + 0.036;
@@ -173,13 +176,11 @@ export function createWindshieldRainSystem(renderer) {
                         if (r >= 0.075 && r <= rMax + 0.030) {
                             float ang = atan(dv.y, dv.x);
                             if (ang >= aLo && ang <= aHi) {
-                                // Inside rubber squeegee sweep -> crystal-clear wiped glass!
                                 float inBlade = smoothstep(0.075, 0.095, r) * (1.0 - smoothstep(rMax - 0.010, rMax + 0.008, r));
-                                mist = mix(mist, 0.0, inBlade * 0.98);
+                                mist = mix(mist, 0.0, inBlade * 0.985);
                             }
-                            // Subtle continuous outer-arc water meniscus rim ONLY along r ~ rMax (no frame-step spokes!)
-                            float outerArcRim = exp(-pow((r - rMax) / 0.011, 2.0)) * step(1.34, ang) * step(ang, 3.10);
-                            edgeRidge = max(edgeRidge, outerArcRim * 0.42 * mist);
+                            float outerArcRim = exp(-pow((r - rMax) / 0.009, 2.0)) * step(1.34, ang) * step(ang, 3.10);
+                            edgeRidge = max(edgeRidge, outerArcRim * 0.44 * mist);
                         }
                     }
                 }
@@ -197,7 +198,6 @@ export function createWindshieldRainSystem(renderer) {
     // ------------------------------------------------------------------------
     const dropScene = new THREE.Scene();
 
-    // Base pass: copies mist (A), outer arc meniscus & LIVE instantaneous rubber-blade bow wave (ZERO spokes!)
     const baseCopyUniforms = {
         tMist: { value: mistReadRT.texture },
         uCurAng: { value: WINDSHIELD_UV_BOUNDS.maxAng },
@@ -222,20 +222,20 @@ export function createWindshieldRainSystem(renderer) {
             uniform float uRainIntensity;
             varying vec2 vUv;
             void main() {
-                vec2 texel = vec2(1.0 / 256.0, 1.0 / 128.0);
+                vec2 texel = vec2(1.0 / 512.0, 1.0 / 256.0);
                 vec4 c = texture2D(tMist, vUv);
                 float rL = texture2D(tMist, vUv - vec2(texel.x, 0.0)).g;
                 float rR = texture2D(tMist, vUv + vec2(texel.x, 0.0)).g;
                 float rD = texture2D(tMist, vUv - vec2(0.0, texel.y)).g;
                 float rU = texture2D(tMist, vUv + vec2(0.0, texel.y)).g;
-                vec2 ridgeNorm = vec2(rL - rR, rD - rU) * 1.15;
-                float ridgeThick = c.g * 0.42;
+                vec2 ridgeNorm = vec2(rL - rR, rD - rU) * 1.05;
+                float ridgeThick = c.g * 0.36;
 
-                // Instantaneous sleek curved bow-wave water bead pushed right in front of BOTH rubber wiper blades
+                // Sleek instantaneous curved bow-wave water ridge pushed right in front of BOTH rubber wiper blades
                 if (uWiperActive > 0.5 && uRainIntensity > 0.05) {
                     float wx = mix(-0.74, 0.74, vUv.x);
                     float wy = mix(-0.04, 0.92, vUv.y);
-                    float leadAng = uCurAng + (uWiperDir > 0.0 ? -0.022 : 0.022);
+                    float leadAng = uCurAng + (uWiperDir > 0.0 ? -0.020 : 0.020);
                     for (int wi = 0; wi < 2; wi++) {
                         vec2 piv = (wi == 0) ? vec2(-0.02, -0.02) : vec2(0.54, -0.02);
                         float rMax = (wi == 0) ? 0.635 : 0.575;
@@ -244,12 +244,11 @@ export function createWindshieldRainSystem(renderer) {
                         if (r >= 0.08 && r <= rMax) {
                             float ang = atan(dv.y, dv.x);
                             float da = ang - leadAng;
-                            float wave = exp(-pow(da / 0.015, 2.0)) * smoothstep(0.08, 0.13, r) * (1.0 - smoothstep(rMax - 0.02, rMax, r));
+                            float wave = exp(-pow(da / 0.013, 2.0)) * smoothstep(0.08, 0.13, r) * (1.0 - smoothstep(rMax - 0.02, rMax, r));
                             if (wave > 0.02) {
-                                // Normal perpendicular to the wiper blade so the live bow wave refracts smoothly!
                                 vec2 tang = vec2(-sin(leadAng), cos(leadAng)) * sign(da);
-                                ridgeNorm += tang * wave * 0.85 * uRainIntensity;
-                                ridgeThick = max(ridgeThick, wave * 0.62 * uRainIntensity);
+                                ridgeNorm += tang * wave * 0.78 * uRainIntensity;
+                                ridgeThick = max(ridgeThick, wave * 0.55 * uRainIntensity);
                             }
                         }
                     }
@@ -265,10 +264,6 @@ export function createWindshieldRainSystem(renderer) {
     baseCopyMesh.renderOrder = 0;
     dropScene.add(baseCopyMesh);
 
-    // Instanced analytic dome droplets (single draw call for all 790 hero + wake + ridge droplets!)
-    // Per-instance attributes:
-    //   aDropPosRad: (u, v, radU, radV) in [0..1] UV space
-    //   aDropMeta:   (strength, stretchAngleRad, impactRipplePhase, kind)
     const quadGeo = new THREE.PlaneGeometry(2, 2);
     const instGeo = new THREE.InstancedBufferGeometry();
     instGeo.index = quadGeo.index;
@@ -288,59 +283,75 @@ export function createWindshieldRainSystem(renderer) {
     const spriteMat = new THREE.ShaderMaterial({
         vertexShader: /* glsl */`
             attribute vec4 aDropPosRad; // (u, v, radU, radV)
-            attribute vec4 aDropMeta;   // (strength, angleRad, impactPhase, kind)
+            attribute vec4 aDropMeta;   // (strength, angleRad, impactPhase, kind: 0=hero, 1=rivulet/wake, 2=ridge)
             varying vec2 vLocal;
             varying vec4 vMeta;
+            varying float vAngle;
             void main() {
-                vLocal = position.xy; // [-1, 1]
+                vLocal = position.xy;
                 vMeta = aDropMeta;
+                vAngle = aDropMeta.y;
                 if (aDropMeta.x <= 0.001) {
                     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
                     return;
                 }
                 float cs = cos(aDropMeta.y);
                 float sn = sin(aDropMeta.y);
-                // Rotate quad along droplet motion direction (elongated teardrop tail!)
-                vec2 rot = vec2(position.x * cs - position.y * sn, position.x * sn + position.y * cs);
-                // Compensate 2:1 aspect ratio so circular drops are physically round on the windshield!
+                // Rotate in physical meter space first, then map to UV aspect so rotated drops never shear!
+                vec2 phys = vec2(position.x * aDropPosRad.z, position.y * aDropPosRad.w);
+                vec2 rot = vec2(phys.x * cs - phys.y * sn, phys.x * sn + phys.y * cs);
+                // Convert physical offsets (m-normalized U) to UV NDC (v spans 1/GLASS_ASPECT of u)
                 vec2 ndcCenter = aDropPosRad.xy * 2.0 - 1.0;
-                vec2 ndcOff = vec2(rot.x * aDropPosRad.z, rot.y * aDropPosRad.w) * 2.0;
+                vec2 ndcOff = vec2(rot.x, rot.y * ${GLASS_ASPECT.toFixed(4)}) * 2.0;
                 gl_Position = vec4(ndcCenter + ndcOff, 0.0, 1.0);
             }
         `,
         fragmentShader: /* glsl */`
             varying vec2 vLocal;
             varying vec4 vMeta;
+            varying float vAngle;
             void main() {
                 float strength = vMeta.x;
                 float impactPhase = vMeta.z;
-                // Slightly teardrop-tapered dome when moving (vLocal.y > 0 = trailing tail, vLocal.y < 0 = plump bulbous head)
+                float kind = vMeta.w;
+                float cs = cos(vAngle);
+                float sn = sin(vAngle);
+
+                // Smooth organic teardrop shape when moving (local -Y = plump leading head, +Y = tapering trailing tail)
                 vec2 p = vLocal;
-                float taper = mix(1.0, 1.38, smoothstep(-0.2, 0.9, p.y));
-                p.x *= taper;
+                if (kind < 0.5) {
+                    // Hero bead: subtle pear-shaped teardrop contour
+                    float taper = mix(1.0, 1.32, smoothstep(-0.15, 0.92, p.y));
+                    p.x *= taper;
+                } else if (kind < 1.5) {
+                    // Sleek continuous glossy wet rivulet trail segment
+                    p.x *= mix(1.15, 1.45, smoothstep(-0.3, 0.9, p.y));
+                }
+
                 float d2 = dot(p, p);
 
-                // Splash impact expanding capillary ring on fresh hits (impactPhase in (0, 1))
+                // Fresh impact micro-ripple capillary ring (0.0 -> 0.14s)
                 if (impactPhase > 0.01 && impactPhase < 0.99) {
                     float r = sqrt(d2);
-                    float ringR = mix(0.22, 0.92, impactPhase);
-                    float ring = exp(-pow((r - ringR) / 0.14, 2.0)) * (1.0 - impactPhase);
-                    float core = smoothstep(0.55, 0.12, r) * 0.78;
-                    float h = max(core, ring * 0.85) * strength;
-                    if (h < 0.008) discard;
-                    vec2 nrm = (r > 0.001) ? (p / r) * (ring * 0.95 + core * 0.65) : vec2(0.0);
-                    gl_FragColor = vec4(nrm.x * strength, nrm.y * strength, h, 0.0);
+                    float ringR = mix(0.24, 0.90, impactPhase);
+                    float ring = exp(-pow((r - ringR) / 0.12, 2.0)) * (1.0 - impactPhase);
+                    float core = smoothstep(0.56, 0.14, r) * 0.80;
+                    float h = max(core, ring * 0.72) * strength;
+                    if (h < 0.01) discard;
+                    vec2 ln = (r > 0.001) ? (p / r) * (ring * 0.78 + core * 0.62) : vec2(0.0);
+                    vec2 wn = vec2(ln.x * cs - ln.y * sn, ln.x * sn + ln.y * cs);
+                    gl_FragColor = vec4(wn.x * strength, wn.y * strength, h, 0.0);
                     return;
                 }
 
                 if (d2 >= 1.0) discard;
-                // Physically plausible plump hemispherical liquid meniscus profile (steep edge -> strong optical lens refraction!)
                 float dome = sqrt(max(0.0, 1.0 - d2));
-                float edgeSoft = smoothstep(1.0, 0.72, d2);
-                vec2 nrm = p * (1.28 * edgeSoft);
-                float thick = pow(dome, 0.65) * strength * edgeSoft;
-                // Output additive normal & thickness into HalfFloat FBO (A=0 preserves base mist!)
-                gl_FragColor = vec4(nrm.x * strength, nrm.y * strength, thick, 0.0);
+                float edgeSoft = smoothstep(1.0, 0.70, d2);
+                // Rotate normal into windshield UV frame so refraction aligns accurately with droplet tilt!
+                vec2 ln = p * ((kind > 0.5 && kind < 1.5 ? 0.72 : 1.05) * edgeSoft);
+                vec2 wn = vec2(ln.x * cs - ln.y * sn, ln.x * sn + ln.y * cs);
+                float thick = pow(dome, 0.68) * strength * edgeSoft;
+                gl_FragColor = vec4(wn.x * strength, wn.y * strength, thick, 0.0);
             }
         `,
         transparent: true,
@@ -361,7 +372,7 @@ export function createWindshieldRainSystem(renderer) {
     dropScene.add(dropInstMesh);
 
     // ------------------------------------------------------------------------
-    // 3. REAL-TIME DROPLET PHYSICS ENGINE (ZERO GC PER FRAME)
+    // 3. REAL-TIME COALESCING DROPLET PHYSICS ENGINE (ZERO GC PER FRAME)
     // ------------------------------------------------------------------------
     let rng = 133791;
     function rand() {
@@ -378,17 +389,23 @@ export function createWindshieldRainSystem(renderer) {
             vy: 0,
             mass: 0.25 + rand() * 0.75,
             stickiness: 0.35 + rand() * 0.65,
+            hesitation: rand() * 6.283,
             wobblePhase: rand() * Math.PI * 2,
             wobbleFreq: 3.5 + rand() * 5.0,
             age: 0.5 + rand() * 4.0,
             trailTimer: 0.0,
+            rad: 0.004,
             active: false
         });
     }
 
+    // Zero-GC linked-list spatial hash grid for O(N) physical droplet merging!
+    const gridHead = new Int16Array(GRID_CELLS);
+    const dropNext = new Int16Array(MAX_HERO_DROPS);
+
     const wakeDrops = [];
     for (let i = 0; i < MAX_WAKE_DROPS; i++) {
-        wakeDrops.push({ u: 0, v: 0, rad: 0, life: 0, maxLife: 1.0 });
+        wakeDrops.push({ u: 0, v: 0, rad: 0, stretch: 1.0, ang: 0.0, life: 0, maxLife: 1.0 });
     }
     let wakeCursor = 0;
 
@@ -398,32 +415,42 @@ export function createWindshieldRainSystem(renderer) {
     }
     let ridgeCursor = 0;
 
-    let activeHeroLimit = 460;
+    let activeHeroLimit = 420;
     let prevWiperAngle = WINDSHIELD_UV_BOUNDS.maxAng;
     let simTime = 0.0;
     let seededRain = false;
+
+    function computeDropPhysRadius(mass, v) {
+        // Real automotive droplet radius in windshield U-normalized meters (~2.5mm -> 6.5mm!)
+        const perspScale = 1.0 - clamp(v, 0.0, 1.0) * 0.28;
+        return (0.0017 + Math.sqrt(clamp(mass, 0.08, 2.4)) * 0.0023) * perspScale;
+    }
 
     function spawnHeroDrop(d, immediate = false) {
         d.u = 0.02 + rand() * 0.96;
         d.v = 0.03 + rand() * 0.94;
         d.vx = 0;
         d.vy = 0;
-        d.mass = immediate ? (0.32 + rand() * 0.85) : (0.26 + rand() * 0.58);
-        d.stickiness = 0.30 + rand() * 0.72;
+        d.mass = immediate ? (0.26 + rand() * 0.78) : (0.20 + rand() * 0.48);
+        d.stickiness = 0.30 + rand() * 0.78;
+        d.hesitation = rand() * 6.283;
         d.wobblePhase = rand() * Math.PI * 2;
-        d.wobbleFreq = 4.0 + rand() * 5.5;
+        d.wobbleFreq = 3.8 + rand() * 5.2;
         d.age = immediate ? (0.4 + rand() * 2.5) : 0.0;
         d.trailTimer = 0.0;
+        d.rad = computeDropPhysRadius(d.mass, d.v);
         d.active = true;
     }
 
-    function emitWakeDrop(u, v, rad) {
+    function emitWakeDrop(u, v, rad, ang, stretch = 1.8) {
         const w = wakeDrops[wakeCursor];
         wakeCursor = (wakeCursor + 1) % MAX_WAKE_DROPS;
-        w.u = u + (rand() - 0.5) * 0.004;
-        w.v = v + (rand() - 0.5) * 0.006;
+        w.u = u + (rand() - 0.5) * 0.0022;
+        w.v = v + (rand() - 0.5) * 0.0032;
         w.rad = rad;
-        w.maxLife = 2.6 + rand() * 2.8;
+        w.ang = ang;
+        w.stretch = stretch;
+        w.maxLife = 2.4 + rand() * 2.6;
         w.life = w.maxLife;
     }
 
@@ -449,9 +476,8 @@ export function createWindshieldRainSystem(renderer) {
             if (r >= pv.rMin && r <= pv.rMax + 0.015) {
                 const ang = Math.atan2(dy, dx);
                 if (ang >= aLo && ang <= aHi) {
-                    // Push droplet onto leading edge of moving blade (slightly ahead in sweep direction)
-                    const leadAng = curAng + (wiperDir > 0 ? -0.022 : 0.022);
-                    const pushR = Math.min(pv.rMax + 0.008, r + 0.024);
+                    const leadAng = curAng + (wiperDir > 0 ? -0.020 : 0.020);
+                    const pushR = Math.min(pv.rMax + 0.008, r + 0.022);
                     const nu = wxToU(pv.x + Math.cos(leadAng) * pushR);
                     const nv = wyToV(pv.y + Math.sin(leadAng) * pushR);
                     return { hit: true, nu, nv, flungOff: r >= pv.rMax - 0.02 };
@@ -479,18 +505,19 @@ export function createWindshieldRainSystem(renderer) {
     function setQuality(rainQuality = 'high') {
         const q = String(rainQuality || 'high').toLowerCase();
         if (q === 'low') activeHeroLimit = 200;
-        else if (q === 'medium') activeHeroLimit = 340;
+        else if (q === 'medium') activeHeroLimit = 320;
         else if (q === 'ultra') activeHeroLimit = MAX_HERO_DROPS;
-        else activeHeroLimit = 460;
+        else activeHeroLimit = 420;
     }
 
     /**
-     * Steps persistent droplet physics + renders 512x256 GPU normal/thickness/mist FBO.
+     * Steps physical coalescing droplet simulation + renders 1024x512 GPU normal/thickness/mist FBO.
      */
     function update(dt, {
         rainIntensity = 0.0,
         speedKmh = 0.0,
         latG = 0.0,
+        lonG = 0.0,
         wiperSweep = 0.0,
         wiperActive = false,
         wiperDir = 1.0
@@ -502,7 +529,6 @@ export function createWindshieldRainSystem(renderer) {
         const aLo = Math.min(prevWiperAngle, curAng) - 0.032;
         const aHi = Math.max(prevWiperAngle, curAng) + 0.032;
 
-        // Instant burst-seed when entering Rain so windshield already has gorgeous droplets on frame 1!
         if (rainIntensity > 0.05 && !seededRain) {
             seededRain = true;
             for (let i = 0; i < activeHeroLimit; i++) {
@@ -512,69 +538,70 @@ export function createWindshieldRainSystem(renderer) {
             seededRain = false;
         }
 
-        // Physical force model:
-        // - Parked (0 km/h): gravity pulls down (-v)
-        // - Moving (>65 km/h): aerodynamic slipstream pushes UP (+v) & OUTWARD from windshield center (u - 0.5)!
-        // - Turning (latG): centrifugal force slides droplets sideways (-latG)
-        const speedNorm = clamp(Math.abs(speedKmh) / 210.0, 0.0, 1.5);
-        const aeroLift = speedNorm * speedNorm * 1.48 + speedNorm * 0.28;
-        const gravityPull = -0.34;
-        const baseForceY = gravityPull + aeroLift;
-        const baseForceX = clamp(-latG * 0.36, -0.55, 0.55);
+        // Full 4-Vector Real-World Force Model on 24-degree Raked Ferrari Windshield:
+        // - Gravity pulls beads down (-v) when parked/slow
+        // - Aerodynamic slipstream lifts UP (+v) & fans OUTWARD around curved glass at speed (>55 km/h)
+        // - Braking (lonG < 0) surges beads FORWARD/DOWN (-v); hard acceleration (lonG > 0) pulls UP (+v)
+        // - Cornering (latG) slides beads SIDEWAYS across the glass (-latG)
+        const speedNorm = clamp(Math.abs(speedKmh) / 200.0, 0.0, 1.6);
+        const aeroLift = speedNorm * speedNorm * 1.62 + speedNorm * 0.24;
+        const gravityPull = -0.36;
+        const lonForceY = clamp(lonG * 0.28, -0.45, 0.45);
+        const baseForceY = gravityPull + aeroLift + lonForceY;
+        const baseForceX = clamp(-latG * 0.38, -0.60, 0.60);
 
-        let spriteIdx = 0;
-
-        // 1. Step Hero Droplets
+        // 1A. Step Hero Droplet Kinematics & Insert Into Spatial Coalescence Grid
+        gridHead.fill(-1);
         for (let i = 0; i < MAX_HERO_DROPS; i++) {
             const d = heroDrops[i];
             if (i >= activeHeroLimit) {
                 d.active = false;
-            } else if (!d.active && rainIntensity > 0.05) {
-                if (rand() < safeDt * rainIntensity * 3.8) {
-                    spawnHeroDrop(d, false);
-                }
-            }
-
-            if (!d.active) {
-                dropMetaArr[spriteIdx * 4] = 0;
-                spriteIdx++;
                 continue;
             }
-
-            d.age += safeDt;
-            if (rainIntensity > 0.05) {
-                // Continuous raindrop coalescence growth (droplets grow plump until overcoming surface tension!)
-                d.mass = Math.min(1.85, d.mass + safeDt * rainIntensity * (0.14 + 0.10 * rand()));
-            } else {
-                d.mass -= safeDt * 0.45;
-                if (d.mass <= 0.08) {
-                    d.active = false;
-                    dropMetaArr[spriteIdx * 4] = 0;
-                    spriteIdx++;
+            if (!d.active) {
+                if (rainIntensity > 0.05 && rand() < safeDt * rainIntensity * 3.6) {
+                    spawnHeroDrop(d, false);
+                } else {
                     continue;
                 }
             }
 
-            // Outward aerodynamic shear near windshield sides at speed
-            const radialOutX = (d.u - 0.5) * speedNorm * speedNorm * 0.72;
+            d.age += safeDt;
+            if (rainIntensity > 0.05) {
+                d.mass = Math.min(2.15, d.mass + safeDt * rainIntensity * (0.11 + 0.09 * rand()));
+            } else {
+                d.mass -= safeDt * 0.45;
+                if (d.mass <= 0.08) {
+                    d.active = false;
+                    continue;
+                }
+            }
+
+            // Curved aerodynamic flow around windshield edges + subtle windshield cowl stagnation
+            const cowlShield = smoothstepJS(0.0, 0.22, d.v);
+            const radialOutX = (d.u - 0.5) * speedNorm * speedNorm * 0.82 * (0.35 + 0.65 * cowlShield);
             const fx = baseForceX + radialOutX;
-            const fy = baseForceY;
+            const fy = gravityPull + (aeroLift * (0.45 + 0.55 * cowlShield)) + lonForceY;
             const fMag = Math.hypot(fx, fy);
 
-            // Surface-tension stiction threshold: heavy beads break free & stream; small beads cling!
-            const effectiveForce = fMag * (0.45 + d.mass * 0.95);
-            if (effectiveForce > d.stickiness * 0.42) {
-                const excess = effectiveForce - d.stickiness * 0.42;
-                const wobble = Math.sin(simTime * d.wobbleFreq + d.wobblePhase) * 0.085 * excess;
-                const targetVx = (fx / Math.max(0.001, fMag)) * excess * 0.34 + wobble;
-                const targetVy = (fy / Math.max(0.001, fMag)) * excess * 0.56;
-                const damp = Math.min(1.0, safeDt * 7.5);
+            // Organic stick-slip micro-imperfection resistance along glass path (real Rain-X hesitation!)
+            const glassGrain = 0.82 + 0.36 * Math.sin(d.u * 47.0 + d.v * 63.0 + d.hesitation);
+            const stictionThreshold = d.stickiness * 0.44 * glassGrain;
+            const effectiveForce = fMag * (0.40 + d.mass * 0.96);
+
+            if (effectiveForce > stictionThreshold) {
+                const excess = effectiveForce - stictionThreshold;
+                const wobble = Math.sin(simTime * d.wobbleFreq + d.wobblePhase + d.v * 24.0) * 0.075 * excess;
+                const invF = 1.0 / Math.max(0.001, fMag);
+                const targetVx = fx * invF * excess * 0.34 + wobble;
+                const targetVy = fy * invF * excess * 0.54;
+                const damp = Math.min(1.0, safeDt * 8.2);
                 d.vx += (targetVx - d.vx) * damp;
                 d.vy += (targetVy - d.vy) * damp;
-                // Sliding drops slowly lose a tiny amount of water to their wake micro-beads
-                d.mass = Math.max(0.24, d.mass - safeDt * Math.hypot(d.vx, d.vy) * 0.38);
+                // Moving bead sheds tiny water mass into its continuous wet rivulet trail
+                d.mass = Math.max(0.22, d.mass - safeDt * Math.hypot(d.vx, d.vy) * 0.30);
             } else {
-                const brake = Math.exp(-9.0 * safeDt);
+                const brake = Math.exp(-11.0 * safeDt);
                 d.vx *= brake;
                 d.vy *= brake;
             }
@@ -582,13 +609,14 @@ export function createWindshieldRainSystem(renderer) {
             d.u += d.vx * safeDt;
             d.v += d.vy * safeDt;
 
-            // Leave sparkling wet micro-bead wake trails behind moving drops!
+            // Emit sleek aligned glossy rivulet wake segments behind sliding drops!
             const moveSpd = Math.hypot(d.vx, d.vy);
-            if (moveSpd > 0.032) {
-                d.trailTimer += safeDt * moveSpd * 24.0;
+            if (moveSpd > 0.028) {
+                d.trailTimer += safeDt * moveSpd * 34.0;
                 if (d.trailTimer >= 1.0) {
                     d.trailTimer = 0.0;
-                    emitWakeDrop(d.u, d.v, 0.0017 + d.mass * 0.0014);
+                    const trailAng = Math.atan2(d.vy / GLASS_ASPECT, d.vx) - Math.PI * 0.5;
+                    emitWakeDrop(d.u, d.v, 0.0012 + Math.sqrt(d.mass) * 0.0009, trailAng, clamp(1.35 + moveSpd * 2.2, 1.3, 2.8));
                 }
             }
 
@@ -597,46 +625,111 @@ export function createWindshieldRainSystem(renderer) {
                 const hit = checkWiperSweepCollision(d.u, d.v, aLo, aHi, curAng, wiperDir);
                 if (hit) {
                     if (!hit.flungOff && hit.nu > 0.02 && hit.nu < 0.98 && hit.nv > 0.02 && hit.nv < 0.98) {
-                        // Spawn a crisp pushed water bead right on the blade's leading edge!
-                        emitRidgeDrop(hit.nu, hit.nv, 0.0034 + d.mass * 0.0022);
+                        emitRidgeDrop(hit.nu, hit.nv, 0.0028 + Math.sqrt(d.mass) * 0.0016);
                     }
                     d.active = false;
-                    dropMetaArr[spriteIdx * 4] = 0;
-                    spriteIdx++;
                     continue;
                 }
             }
 
-            // Recycle beads that stream off windshield edges
             if (d.u < -0.02 || d.u > 1.02 || d.v < -0.02 || d.v > 1.02) {
                 if (rainIntensity > 0.05) {
                     spawnHeroDrop(d, false);
                 } else {
                     d.active = false;
+                    continue;
                 }
             }
 
-            // Realistic jewel-like 3-8mm automotive droplets!
-            // Compensate BOTH UV aspect/rake foreshortening AND closer eye distance near upper roof header (d.v -> 1)!
-            const perspScale = 1.0 - clamp(d.v, 0.0, 1.0) * 0.44;
-            const baseR = (0.0020 + Math.sqrt(d.mass) * 0.0026) * perspScale;
-            const stretch = clamp(1.0 + moveSpd * 2.4, 1.0, 2.05);
-            const ang = moveSpd > 0.015 ? Math.atan2(d.vy, d.vx) - Math.PI * 0.5 : 0.0;
-            const impactPhase = (d.age < 0.14) ? (d.age / 0.14) : 0.0;
+            d.rad = computeDropPhysRadius(d.mass, d.v);
+            const gx = clamp(Math.floor(d.u * GRID_COLS), 0, GRID_COLS - 1);
+            const gy = clamp(Math.floor(d.v * GRID_ROWS), 0, GRID_ROWS - 1);
+            const cell = gy * GRID_COLS + gx;
+            dropNext[i] = gridHead[cell];
+            gridHead[cell] = i;
+        }
 
+        // 1B. TRUE PHYSICAL DROPLET COALESCENCE / MERGING PASS (Eliminates overlapping black artifacts!)
+        for (let i = 0; i < activeHeroLimit; i++) {
+            const a = heroDrops[i];
+            if (!a.active) continue;
+            const gx = clamp(Math.floor(a.u * GRID_COLS), 0, GRID_COLS - 1);
+            const gy = clamp(Math.floor(a.v * GRID_ROWS), 0, GRID_ROWS - 1);
+            for (let oy = -1; oy <= 1; oy++) {
+                const ny = gy + oy;
+                if (ny < 0 || ny >= GRID_ROWS) continue;
+                for (let ox = -1; ox <= 1; ox++) {
+                    const nx = gx + ox;
+                    if (nx < 0 || nx >= GRID_COLS) continue;
+                    let j = gridHead[ny * GRID_COLS + nx];
+                    while (j !== -1) {
+                        if (j > i) {
+                            const b = heroDrops[j];
+                            if (b.active) {
+                                const du = a.u - b.u;
+                                const dv = (a.v - b.v) / GLASS_ASPECT;
+                                const sumR = (a.rad + b.rad) * 1.05;
+                                if (du * du + dv * dv < sumR * sumR) {
+                                    // Larger drop absorbs smaller drop (conserves water mass + momentum burst!)
+                                    if (a.mass >= b.mass) {
+                                        const totM = a.mass + b.mass;
+                                        a.u = (a.u * a.mass + b.u * b.mass) / totM;
+                                        a.v = (a.v * a.mass + b.v * b.mass) / totM;
+                                        a.vx = (a.vx * a.mass + b.vx * b.mass) / totM;
+                                        a.vy = (a.vy * a.mass + b.vy * b.mass) / totM;
+                                        a.mass = Math.min(2.25, a.mass + b.mass * 0.72);
+                                        a.rad = computeDropPhysRadius(a.mass, a.v);
+                                        b.active = false;
+                                    } else {
+                                        const totM = a.mass + b.mass;
+                                        b.u = (a.u * a.mass + b.u * b.mass) / totM;
+                                        b.v = (a.v * a.mass + b.v * b.mass) / totM;
+                                        b.vx = (a.vx * a.mass + b.vx * b.mass) / totM;
+                                        b.vy = (a.vy * a.mass + b.vy * b.mass) / totM;
+                                        b.mass = Math.min(2.25, b.mass + a.mass * 0.72);
+                                        b.rad = computeDropPhysRadius(b.mass, b.v);
+                                        a.active = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        j = dropNext[j];
+                    }
+                    if (!a.active) break;
+                }
+                if (!a.active) break;
+            }
+        }
+
+        // 1C. Pack Hero Droplets into GPU Instance Buffer
+        let spriteIdx = 0;
+        for (let i = 0; i < MAX_HERO_DROPS; i++) {
+            const d = heroDrops[i];
             const i4 = spriteIdx * 4;
+            if (!d.active) {
+                dropMetaArr[i4] = 0;
+                spriteIdx++;
+                continue;
+            }
+            const moveSpd = Math.hypot(d.vx, d.vy);
+            const stretch = clamp(1.0 + moveSpd * 2.15, 1.0, 1.95);
+            const ang = moveSpd > 0.015 ? Math.atan2(d.vy / GLASS_ASPECT, d.vx) - Math.PI * 0.5 : 0.0;
+            const impactPhase = (d.age < 0.14) ? (d.age / 0.14) : 0.0;
+            const ripGrow = impactPhase > 0.0 ? (1.0 + impactPhase * 0.65) : 1.0;
+
             dropPosRadArr[i4] = d.u;
             dropPosRadArr[i4 + 1] = d.v;
-            dropPosRadArr[i4 + 2] = baseR * (impactPhase > 0.0 ? (1.0 + impactPhase * 0.72) : 1.0);
-            dropPosRadArr[i4 + 3] = baseR * 2.85 * stretch * (impactPhase > 0.0 ? (1.0 + impactPhase * 0.72) : 1.0);
-            dropMetaArr[i4] = d.active ? clamp(0.68 + d.mass * 0.42, 0.48, 1.25) : 0.0;
+            dropPosRadArr[i4 + 2] = d.rad * ripGrow;
+            dropPosRadArr[i4 + 3] = d.rad * stretch * ripGrow;
+            dropMetaArr[i4] = clamp(0.62 + Math.sqrt(d.mass) * 0.34, 0.48, 1.05);
             dropMetaArr[i4 + 1] = ang;
             dropMetaArr[i4 + 2] = impactPhase;
             dropMetaArr[i4 + 3] = 0.0;
             spriteIdx++;
         }
 
-        // 2. Step Wake Micro-Beads (also wiped cleanly by wipers!)
+        // 2. Step Sleek Glossy Rivulet Wake Segments
         for (let i = 0; i < MAX_WAKE_DROPS; i++) {
             const w = wakeDrops[i];
             if (w.life > 0) {
@@ -652,9 +745,9 @@ export function createWindshieldRainSystem(renderer) {
                 dropPosRadArr[i4] = w.u;
                 dropPosRadArr[i4 + 1] = w.v;
                 dropPosRadArr[i4 + 2] = w.rad;
-                dropPosRadArr[i4 + 3] = w.rad * 3.15;
-                dropMetaArr[i4] = fade * 0.75;
-                dropMetaArr[i4 + 1] = 0.0;
+                dropPosRadArr[i4 + 3] = w.rad * w.stretch;
+                dropMetaArr[i4] = fade * 0.56;
+                dropMetaArr[i4 + 1] = w.ang;
                 dropMetaArr[i4 + 2] = 0.0;
                 dropMetaArr[i4 + 3] = 1.0;
             } else {
@@ -663,12 +756,12 @@ export function createWindshieldRainSystem(renderer) {
             spriteIdx++;
         }
 
-        // 3. Step Pushed Wiper Bow-Wave Ridge Beads (glisten right ahead of rubber blades & trickle down!)
+        // 3. Step Pushed Wiper Bow-Wave Ridge Beads
         for (let i = 0; i < MAX_RIDGE_DROPS; i++) {
             const r = ridgeDrops[i];
             if (r.life > 0) {
                 r.life -= safeDt;
-                r.v += (gravityPull * 0.55 + aeroLift * 0.40) * safeDt;
+                r.v += (gravityPull * 0.52 + aeroLift * 0.38) * safeDt;
             }
             const i4 = spriteIdx * 4;
             if (r.life > 0) {
@@ -676,8 +769,8 @@ export function createWindshieldRainSystem(renderer) {
                 dropPosRadArr[i4] = r.u;
                 dropPosRadArr[i4 + 1] = r.v;
                 dropPosRadArr[i4 + 2] = r.rad;
-                dropPosRadArr[i4 + 3] = r.rad * 3.25;
-                dropMetaArr[i4] = fade * 1.05;
+                dropPosRadArr[i4 + 3] = r.rad * 1.18;
+                dropMetaArr[i4] = fade * 0.88;
                 dropMetaArr[i4 + 1] = 0.0;
                 dropMetaArr[i4 + 2] = 0.0;
                 dropMetaArr[i4 + 3] = 2.0;
@@ -690,14 +783,13 @@ export function createWindshieldRainSystem(renderer) {
         attrPosRad.needsUpdate = true;
         attrMeta.needsUpdate = true;
 
-        // 4. Execute Ultra-Light GPU FBO Passes (~0.14ms total)
+        // 4. Execute GPU FBO Passes
         const prevRT = renderer.getRenderTarget();
         const prevAutoClear = renderer.autoClear;
         const prevXr = renderer.xr.enabled;
         renderer.xr.enabled = false;
         renderer.autoClear = false;
 
-        // Pass A: Update persistent wet-mist & wiper bow-wave buffer (ping-pong)
         mistUniforms.tPrevMist.value = mistReadRT.texture;
         mistUniforms.uDt.value = safeDt;
         mistUniforms.uTime.value = simTime;
@@ -713,7 +805,6 @@ export function createWindshieldRainSystem(renderer) {
         mistReadRT = mistWriteRT;
         mistWriteRT = swap;
 
-        // Pass B: Composite mist + live rubber-blade bow-wave + all 1,280 optical droplets into dropRT
         baseCopyUniforms.tMist.value = mistReadRT.texture;
         baseCopyUniforms.uCurAng.value = curAng;
         baseCopyUniforms.uWiperActive.value = wiperActive ? 1.0 : 0.0;
@@ -748,4 +839,9 @@ export function createWindshieldRainSystem(renderer) {
         reset,
         dispose
     };
+}
+
+function smoothstepJS(edge0, edge1, x) {
+    const t = clamp((x - edge0) / Math.max(1e-5, edge1 - edge0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
 }

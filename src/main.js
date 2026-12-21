@@ -1382,6 +1382,7 @@ export async function init() {
                     rainIntensity: rInt,
                     speedKmh: physics.state.speedKmh || 0,
                     latG: physics.state.latG || 0,
+                    lonG: physics.state.lonG || 0,
                     wiperSweep: ws.sweep || 0,
                     wiperActive: Boolean(ws.active),
                     wiperDir: ws.dir || 1.0
