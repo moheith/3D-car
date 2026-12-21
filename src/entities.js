@@ -439,6 +439,27 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         envMapIntensity: 1.40
     });
 
+    const fallbackMirrorMat = new THREE.MeshStandardMaterial({
+        name: 'ApexMirrorFallback',
+        color: 0xe2e8f0,
+        metalness: 0.98,
+        roughness: 0.04,
+        envMapIntensity: 1.45
+    });
+    const matMirrorRear = typeof hooks.createLiveMirrorMaterial === 'function'
+        ? (hooks.createLiveMirrorMaterial({ isExterior: false, cropRect: [0.22, 0.78, 0.22, 0.80] }) || fallbackMirrorMat)
+        : fallbackMirrorMat;
+    const matMirrorLeft = typeof hooks.createLiveMirrorMaterial === 'function'
+        ? (hooks.createLiveMirrorMaterial({ isExterior: true, cropRect: [0.02, 0.44, 0.18, 0.80] }) || fallbackMirrorMat)
+        : fallbackMirrorMat;
+    const matMirrorRight = typeof hooks.createLiveMirrorMaterial === 'function'
+        ? (hooks.createLiveMirrorMaterial({ isExterior: true, cropRect: [0.56, 0.98, 0.18, 0.80] }) || fallbackMirrorMat)
+        : fallbackMirrorMat;
+    const mirrorMaterials = [matMirrorRear, matMirrorLeft, matMirrorRight];
+    let rearViewMirrorGlass = null;
+    let leftWingMirrorGlass = null;
+    let rightWingMirrorGlass = null;
+
     const matGrill = new THREE.MeshStandardMaterial({
         name: 'ApexGrill',
         color: 0x14171d,
@@ -1005,6 +1026,192 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         gpuClusterDisplay.update(null, false, {}, bus.getState ? bus.getState() : {}, tireTempC);
     }
 
+    function extractCarMirrors() {
+        if (!carModel) return;
+        for (const oldM of [rearViewMirrorGlass, leftWingMirrorGlass, rightWingMirrorGlass]) {
+            if (oldM && oldM.parent) oldM.parent.remove(oldM);
+            if (oldM && oldM.geometry) oldM.geometry.dispose();
+        }
+        rearViewMirrorGlass = null;
+        leftWingMirrorGlass = null;
+        rightWingMirrorGlass = null;
+
+        carChassis.updateMatrixWorld(true);
+        const invChassis = new THREE.Matrix4().copy(carChassis.matrixWorld).invert();
+        const relMat = new THREE.Matrix4();
+        const normMat = new THREE.Matrix3();
+
+        const buckets = {
+            rear: { pos: [], norm: [] },
+            left: { pos: [], norm: [] },
+            right: { pos: [], norm: [] }
+        };
+
+        const va = new THREE.Vector3();
+        const vb = new THREE.Vector3();
+        const vc = new THREE.Vector3();
+        const na = new THREE.Vector3();
+        const nb = new THREE.Vector3();
+        const nc = new THREE.Vector3();
+        const e1 = new THREE.Vector3();
+        const e2 = new THREE.Vector3();
+        const fn = new THREE.Vector3();
+
+        const targetNodes = [];
+        carModel.traverse((node) => {
+            if (node.isMesh && (node.name === 'interior_light' || node.name === 'chrome') && node.geometry) {
+                targetNodes.push(node);
+            }
+        });
+
+        for (const node of targetNodes) {
+            const origGeo = node.geometry;
+            const srcGeo = origGeo.index ? origGeo.toNonIndexed() : origGeo;
+            if (!srcGeo.getAttribute('normal')) srcGeo.computeVertexNormals();
+            const posAttr = srcGeo.getAttribute('position');
+            const normAttr = srcGeo.getAttribute('normal');
+            const uvAttr = srcGeo.getAttribute('uv');
+            if (!posAttr || !normAttr) continue;
+
+            relMat.multiplyMatrices(invChassis, node.matrixWorld);
+            normMat.getNormalMatrix(relMat);
+
+            const keptPos = [];
+            const keptNorm = [];
+            const keptUv = uvAttr ? [] : null;
+            let extractedCount = 0;
+
+            for (let i = 0; i < posAttr.count; i += 3) {
+                va.fromBufferAttribute(posAttr, i).applyMatrix4(relMat);
+                vb.fromBufferAttribute(posAttr, i + 1).applyMatrix4(relMat);
+                vc.fromBufferAttribute(posAttr, i + 2).applyMatrix4(relMat);
+
+                na.fromBufferAttribute(normAttr, i).applyMatrix3(normMat).normalize();
+                nb.fromBufferAttribute(normAttr, i + 1).applyMatrix3(normMat).normalize();
+                nc.fromBufferAttribute(normAttr, i + 2).applyMatrix3(normMat).normalize();
+
+                e1.subVectors(vb, va);
+                e2.subVectors(vc, va);
+                fn.crossVectors(e1, e2).normalize();
+                const avgNz = (na.z + nb.z + nc.z) / 3.0;
+                const nz = Math.max(avgNz, fn.z);
+
+                const cx = (va.x + vb.x + vc.x) / 3.0;
+                const cy = (va.y + vb.y + vc.y) / 3.0;
+                const cz = (va.z + vb.z + vc.z) / 3.0;
+
+                let dest = null;
+                if (
+                    nz > 0.82 &&
+                    cx >= -0.142 && cx <= 0.116 &&
+                    cy >= 1.042 && cy <= 1.132 &&
+                    cz >= -0.326 && cz <= -0.264
+                ) {
+                    dest = buckets.rear;
+                } else if (
+                    node.name === 'chrome' &&
+                    nz > 0.42 &&
+                    cx >= -1.128 && cx <= -0.940 &&
+                    cy >= 0.808 && cy <= 0.916 &&
+                    cz >= -0.472 && cz <= -0.372
+                ) {
+                    dest = buckets.left;
+                } else if (
+                    node.name === 'chrome' &&
+                    nz > 0.42 &&
+                    cx >= 0.940 && cx <= 1.128 &&
+                    cy >= 0.808 && cy <= 0.916 &&
+                    cz >= -0.472 && cz <= -0.372
+                ) {
+                    dest = buckets.right;
+                }
+
+                if (dest) {
+                    extractedCount += 1;
+                    dest.pos.push(va.x, va.y, va.z, vb.x, vb.y, vb.z, vc.x, vc.y, vc.z);
+                    dest.norm.push(na.x, na.y, na.z, nb.x, nb.y, nb.z, nc.x, nc.y, nc.z);
+                } else {
+                    for (let k = 0; k < 3; k++) {
+                        keptPos.push(posAttr.getX(i + k), posAttr.getY(i + k), posAttr.getZ(i + k));
+                        keptNorm.push(normAttr.getX(i + k), normAttr.getY(i + k), normAttr.getZ(i + k));
+                        if (keptUv) keptUv.push(uvAttr.getX(i + k), uvAttr.getY(i + k));
+                    }
+                }
+            }
+
+            if (extractedCount > 0) {
+                const newGeo = new THREE.BufferGeometry();
+                newGeo.setAttribute('position', new THREE.Float32BufferAttribute(keptPos, 3));
+                newGeo.setAttribute('normal', new THREE.Float32BufferAttribute(keptNorm, 3));
+                if (keptUv) newGeo.setAttribute('uv', new THREE.Float32BufferAttribute(keptUv, 2));
+                newGeo.computeBoundingBox();
+                newGeo.computeBoundingSphere();
+                origGeo.dispose();
+                node.geometry = newGeo;
+            }
+            if (srcGeo !== origGeo) {
+                srcGeo.dispose();
+            }
+        }
+
+        function buildMirrorMesh(name, bucket, mat) {
+            if (!bucket.pos.length) return null;
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            for (let i = 0; i < bucket.pos.length; i += 3) {
+                const x = bucket.pos[i];
+                const y = bucket.pos[i + 1];
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+            const spanX = Math.max(0.001, maxX - minX);
+            const spanY = Math.max(0.001, maxY - minY);
+            const uvs = new Float32Array((bucket.pos.length / 3) * 2);
+            const shiftedPos = new Float32Array(bucket.pos.length);
+            for (let i = 0, ui = 0; i < bucket.pos.length; i += 3, ui += 2) {
+                const x = bucket.pos[i];
+                const y = bucket.pos[i + 1];
+                const z = bucket.pos[i + 2];
+                const nx = bucket.norm[i];
+                const ny = bucket.norm[i + 1];
+                const nz = bucket.norm[i + 2];
+                // 0.6mm micro-offset along surface normal toward driver to guarantee zero Z-fighting
+                shiftedPos[i] = x + nx * 0.0006;
+                shiftedPos[i + 1] = y + ny * 0.0006;
+                shiftedPos[i + 2] = z + nz * 0.0006;
+                uvs[ui] = clamp((x - minX) / spanX, 0.0, 1.0);
+                uvs[ui + 1] = clamp((y - minY) / spanY, 0.0, 1.0);
+            }
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.BufferAttribute(shiftedPos, 3));
+            geo.setAttribute('normal', new THREE.Float32BufferAttribute(bucket.norm, 3));
+            geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+            geo.computeBoundingBox();
+            geo.computeBoundingSphere();
+
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.name = name;
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+            carChassis.add(mesh);
+            return mesh;
+        }
+
+        rearViewMirrorGlass = buildMirrorMesh('rearViewMirrorGlass', buckets.rear, matMirrorRear);
+        leftWingMirrorGlass = buildMirrorMesh('leftWingMirrorGlass', buckets.left, matMirrorLeft);
+        rightWingMirrorGlass = buildMirrorMesh('rightWingMirrorGlass', buckets.right, matMirrorRight);
+    }
+
+    function setMirrorTexture(tex, active = true) {
+        for (let i = 0; i < mirrorMaterials.length; i++) {
+            const m = mirrorMaterials[i];
+            if (!m || !m.userData) continue;
+            if (m.userData.tMirror) m.userData.tMirror.value = tex || null;
+            if (m.userData.uMirrorActive) m.userData.uMirrorActive.value = (tex && active) ? 1.0 : 0.0;
+        }
+    }
+
     function assignMaterialByExactName(node) {
         const name = node.name;
         if (PAINT_MESH_NAMES.has(name)) {
@@ -1085,6 +1292,9 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         // Add carModel to carChassis and update matrices BEFORE calling .attach()
         carChassis.add(carModel);
         carRoot.updateMatrixWorld(true);
+
+        // Extract exact rear-view & left/right wing mirror glass faces BEFORE static merging
+        extractCarMirrors();
 
         // Attach articulated rear decklid & front frunk meshes preserving world transforms
         for (const node of decklidNodes) {
@@ -1466,6 +1676,12 @@ export function createPlayerCarEntity(simBus = SimBus, shaderHooks = {}) {
         toggleWipers,
         getWipersState: () => ({ mode: wiperMode, sweep: wiperSweep }),
         setReflectionMap,
+        setMirrorTexture,
+        getMirrorMeshes: () => ({
+            rear: rearViewMirrorGlass,
+            left: leftWingMirrorGlass,
+            right: rightWingMirrorGlass
+        }),
         setCockpitView,
         setQuality,
         updateVisuals,

@@ -811,6 +811,191 @@ export function createShaderSystem(simBus = SimBus) {
     }
 
     // ------------------------------------------------------------------------
+    // B2B. LIVE REAL-TIME AUTOMOTIVE MIRROR MATERIAL (apex_live_mirror_v1)
+    // ------------------------------------------------------------------------
+    function createLiveMirrorMaterial({
+        isExterior = false,
+        cropRect = [0.22, 0.78, 0.22, 0.80]
+    } = {}) {
+        const uMirrorMap = { value: null };
+        const uMirrorActive = { value: 0.0 };
+        const uCropRect = { value: new THREE.Vector4(cropRect[0], cropRect[1], cropRect[2], cropRect[3]) };
+        const uIsExterior = { value: isExterior ? 1.0 : 0.0 };
+
+        const mat = new THREE.ShaderMaterial({
+            name: isExterior ? 'ApexWingMirrorGlass' : 'ApexRearViewMirrorGlass',
+            uniforms: {
+                tMirror: uMirrorMap,
+                uMirrorActive,
+                uCropRect,
+                uIsExterior,
+                uTime: sharedUniforms.uTime,
+                uWetness: sharedUniforms.uWetness,
+                uWindStrength: sharedUniforms.uWindStrength,
+                uSunsetMix: sharedUniforms.uSunsetMix,
+                uNightMix: sharedUniforms.uNightMix,
+                uSunDir: sharedUniforms.uSunDir
+            },
+            vertexShader: /* glsl */`
+                varying vec2 vUv;
+                varying vec3 vWorldPos;
+                varying vec3 vWorldNormal;
+                void main() {
+                    vUv = uv;
+                    vec4 wp = modelMatrix * vec4(position, 1.0);
+                    vWorldPos = wp.xyz;
+                    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+                    gl_Position = projectionMatrix * viewMatrix * wp;
+                }
+            `,
+            fragmentShader: /* glsl */`
+                uniform sampler2D tMirror;
+                uniform float uMirrorActive;
+                uniform vec4 uCropRect;
+                uniform float uIsExterior;
+                uniform float uTime;
+                uniform float uWetness;
+                uniform float uWindStrength;
+                uniform float uSunsetMix;
+                uniform float uNightMix;
+                uniform vec3 uSunDir;
+
+                varying vec2 vUv;
+                varying vec3 vWorldPos;
+                varying vec3 vWorldNormal;
+
+                vec2 hash22Mir(vec2 p) {
+                    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+                    p3 += dot(p3, p3.yzx + 33.33);
+                    return fract((p3.xx + p3.yz) * p3.zy);
+                }
+
+                // Dual-scale hydrophobic beads on exterior wing mirrors during Rain
+                vec2 evalMirrorRainDrops(vec2 uv, float timeSec, float windStr, out float dropMask, out float glint) {
+                    vec2 grad = vec2(0.0);
+                    dropMask = 0.0;
+                    glint = 0.0;
+                    for (int k = 0; k < 2; k++) {
+                        float fk = float(k);
+                        vec2 scale = (k == 0) ? vec2(11.0, 6.5) : vec2(24.0, 14.0);
+                        float driftX = (k == 0 ? 0.14 : 0.03) * (0.35 + windStr * 0.9);
+                        float fallY = (k == 0 ? 0.24 : 0.05) + windStr * 0.18;
+                        vec2 p = uv * scale + vec2(-timeSec * driftX, timeSec * fallY);
+                        vec2 id = floor(p);
+                        vec2 f = fract(p) - 0.5;
+                        vec2 r = hash22Mir(id + fk * 43.7);
+                        if (r.x < 0.30) continue;
+                        vec2 off = f - (r - 0.5) * 0.48;
+                        off.y *= (k == 0 ? 1.25 : 1.0);
+                        float rad = (k == 0 ? 0.17 : 0.12) + 0.09 * fract(r.x * 13.7);
+                        float d = length(off);
+                        float m = smoothstep(rad, rad * 0.18, d);
+                        grad += (off / max(rad, 0.001)) * m * (k == 0 ? 1.0 : 0.58);
+                        dropMask = max(dropMask, m * (k == 0 ? 1.0 : 0.65));
+                        float cres = pow(max(0.0, dot(off / max(d, 0.001), normalize(vec2(-0.35, -0.94)))), 2.4);
+                        glint += m * cres * smoothstep(rad * 0.22, rad * 0.85, d) * (k == 0 ? 0.36 : 0.20);
+                    }
+                    return grad;
+                }
+
+                // Crisp chrome reflection fallback when live mirror render target is disabled
+                vec3 evalChromeFallback(vec3 reflDir) {
+                    float ry = clamp(reflDir.y, -1.0, 1.0);
+                    vec3 dayZenith = vec3(0.24, 0.48, 0.86);
+                    vec3 dayHoriz  = vec3(0.76, 0.84, 0.92);
+                    vec3 sunZenith = vec3(0.18, 0.22, 0.42);
+                    vec3 sunHoriz  = vec3(0.95, 0.52, 0.26);
+                    vec3 ngtZenith = vec3(0.02, 0.04, 0.09);
+                    vec3 ngtHoriz  = vec3(0.08, 0.12, 0.20);
+
+                    vec3 zen = mix(dayZenith, sunZenith, clamp(uSunsetMix, 0.0, 1.0));
+                    vec3 hor = mix(dayHoriz, sunHoriz, clamp(uSunsetMix, 0.0, 1.0));
+                    zen = mix(zen, ngtZenith, clamp(uNightMix, 0.0, 1.0));
+                    hor = mix(hor, ngtHoriz, clamp(uNightMix, 0.0, 1.0));
+
+                    vec3 sky = mix(hor, zen, pow(max(0.0, ry), 0.55));
+                    vec3 ground = mix(vec3(0.12, 0.13, 0.15), vec3(0.03, 0.035, 0.045), clamp(uNightMix, 0.0, 1.0));
+                    vec3 col = mix(ground, sky, smoothstep(-0.04, 0.05, ry));
+
+                    float sunDot = max(0.0, dot(normalize(reflDir), normalize(uSunDir)));
+                    vec3 sunCol = mix(vec3(1.4, 1.35, 1.2), vec3(1.9, 0.85, 0.35), clamp(uSunsetMix, 0.0, 1.0));
+                    col += sunCol * pow(sunDot, 48.0) * (1.0 - uNightMix * 0.85);
+                    return col;
+                }
+
+                void main() {
+                    vec3 V = normalize(cameraPosition - vWorldPos);
+                    vec3 N = normalize(vWorldNormal);
+                    if (!gl_FrontFacing) N = -N;
+                    vec3 R = reflect(-V, N);
+                    float ndv = clamp(dot(N, V), 0.0, 1.0);
+                    float fresnel = pow(1.0 - ndv, 3.2);
+
+                    vec2 centered = vUv * 2.0 - 1.0;
+                    float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+                    float bevelMask = smoothstep(0.0, 0.055, edgeDist);
+
+                    vec2 mirUv = vUv;
+                    if (uIsExterior > 0.5) {
+                        mirUv = 0.5 + centered * (0.48 + 0.035 * dot(centered, centered));
+                    }
+
+                    // Panoramic horizontal flip: driver-LEFT (vUv.x=0) maps to right side of backward camera (1.0 - panU)
+                    float panU = mix(uCropRect.x, uCropRect.y, clamp(mirUv.x, 0.0, 1.0));
+                    float panV = mix(uCropRect.z, uCropRect.w, clamp(mirUv.y, 0.0, 1.0));
+                    vec2 sampleUv = vec2(1.0 - panU, panV);
+
+                    float dropMask = 0.0;
+                    float dropGlint = 0.0;
+                    float wetExt = uIsExterior * smoothstep(0.44, 0.95, clamp(uWetness, 0.0, 1.0));
+                    if (wetExt > 0.01) {
+                        vec2 dGrad = evalMirrorRainDrops(vUv, uTime, uWindStrength, dropMask, dropGlint);
+                        sampleUv += dGrad * 0.024 * wetExt;
+                    }
+                    sampleUv = clamp(sampleUv, vec2(0.004), vec2(0.996));
+
+                    vec3 reflCol;
+                    if (uMirrorActive > 0.5) {
+                        reflCol = texture2D(tMirror, sampleUv).rgb;
+                    } else {
+                        reflCol = evalChromeFallback(R);
+                    }
+
+                    // Automotive silver-blue mirror coating (~82% physical reflectance) & electrochromic night/rain anti-glare
+                    vec3 glassTint = mix(vec3(0.84, 0.87, 0.91), vec3(0.78, 0.85, 0.90), uIsExterior);
+                    float dimFactor = max(clamp(uNightMix, 0.0, 1.0), smoothstep(0.45, 0.95, clamp(uWetness, 0.0, 1.0)) * 0.55);
+                    float autoDim = mix(1.0, 0.72, dimFactor * (1.0 - uIsExterior * 0.35));
+                    vec3 col = reflCol * glassTint * autoDim;
+
+                    if (wetExt > 0.01) {
+                        vec3 glintCol = mix(vec3(0.85, 0.92, 1.0), vec3(1.0, 0.72, 0.45), clamp(uSunsetMix, 0.0, 1.0));
+                        col *= mix(1.0, 0.84, dropMask * 0.35 * wetExt);
+                        col += glintCol * dropGlint * wetExt * 0.85;
+                    }
+
+                    // Subtle glass top-coat Fresnel highlight & dark beveled glass rim
+                    vec3 sheenCol = mix(vec3(0.55, 0.68, 0.85), vec3(0.95, 0.58, 0.32), clamp(uSunsetMix, 0.0, 1.0));
+                    sheenCol = mix(sheenCol, vec3(0.10, 0.16, 0.28), clamp(uNightMix, 0.0, 1.0));
+                    col += sheenCol * fresnel * 0.14;
+                    col *= mix(0.28, 1.0, bevelMask);
+
+                    gl_FragColor = vec4(col, 1.0);
+                    #include <tonemapping_fragment>
+                    #include <colorspace_fragment>
+                }
+            `,
+            side: THREE.DoubleSide
+        });
+
+        mat.userData.tMirror = uMirrorMap;
+        mat.userData.uMirrorActive = uMirrorActive;
+        mat.userData.uCropRect = uCropRect;
+        mat.userData.shaderKey = 'apex_live_mirror_v1';
+        registeredMaterials.add(mat);
+        return mat;
+    }
+
+    // ------------------------------------------------------------------------
     // B3. VULCANIZED TREAD & SIDEWALL TIRE RUBBER MATERIAL (apex_tire_rubber_v1)
     // ------------------------------------------------------------------------
     function createTireRubberMaterial({
@@ -3130,6 +3315,7 @@ export function createShaderSystem(simBus = SimBus) {
         createPostPipeline,
         createAutomotivePaintMaterial,
         createCarGlassMaterial,
+        createLiveMirrorMaterial,
         createTireRubberMaterial,
         createWetAsphaltMaterial,
         createTerrainMaterial,

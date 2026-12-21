@@ -169,6 +169,70 @@ export async function init() {
     let planarSkippedStreak = 0;
     let planarHasRunOnce = false;
 
+    // Live panoramic rear-view & wing mirror render target + camera
+    let mirrorRenderTarget = null;
+    let mirrorCamera = null;
+    let mirrorTargetKey = '';
+    let mirrorUpdateTimer = 1.0;
+    let mirrorHasRunOnce = false;
+    let mirrorSkippedStreak = 0;
+    const _mirrorEyeLocal = new THREE.Vector3(0, 1.24, 0.35);
+    const _mirrorLookLocal = new THREE.Vector3(0, 1.18, 45.0);
+    const _mirrorEyeWorld = new THREE.Vector3();
+    const _mirrorLookWorld = new THREE.Vector3();
+    const _mirrorUpWorld = new THREE.Vector3();
+    const _chassisWorldQuat = new THREE.Quaternion();
+
+    function resolveMirrorQuality(settings) {
+        const s = settings || activeSettings;
+        if (!s) return 'high';
+        if (s.liveMirrors === 'off' || s.liveMirrors === 'high' || s.liveMirrors === 'ultra') {
+            return s.liveMirrors;
+        }
+        const t = s.tier || activeGraphicsTier;
+        if (t === 'potato' || t === 'low') return 'off';
+        if (t === 'overdrive') return 'ultra';
+        return 'high';
+    }
+
+    function ensureMirrorRenderTarget(quality) {
+        const mode = (quality === 'ultra' || quality === 'high') ? quality : 'off';
+        if (mode === 'off') {
+            if (carEntity && typeof carEntity.setMirrorTexture === 'function') {
+                carEntity.setMirrorTexture(null, false);
+            }
+            return;
+        }
+        const targetW = mode === 'ultra' ? 1024 : 512;
+        const targetH = mode === 'ultra' ? 384 : 192;
+        const key = `${targetW}x${targetH}`;
+        if (!mirrorRenderTarget || mirrorTargetKey !== key) {
+            if (mirrorRenderTarget) mirrorRenderTarget.dispose();
+            mirrorRenderTarget = new THREE.WebGLRenderTarget(targetW, targetH, {
+                type: THREE.HalfFloatType,
+                minFilter: THREE.LinearFilter,
+                magFilter: THREE.LinearFilter,
+                depthBuffer: true,
+                stencilBuffer: false,
+                generateMipmaps: false
+            });
+            mirrorRenderTarget.texture.name = 'apexLiveMirrorRT';
+            mirrorTargetKey = key;
+            mirrorHasRunOnce = false;
+            mirrorUpdateTimer = 1.0;
+        }
+        if (!mirrorCamera) {
+            mirrorCamera = new THREE.PerspectiveCamera(44, targetW / targetH, 0.35, 450);
+            mirrorCamera.name = 'carLiveMirrorCamera';
+        } else {
+            mirrorCamera.aspect = targetW / targetH;
+            mirrorCamera.updateProjectionMatrix();
+        }
+        if (carEntity && typeof carEntity.setMirrorTexture === 'function') {
+            carEntity.setMirrorTexture(mirrorRenderTarget.texture, true);
+        }
+    }
+
     function ensureCubeReflectionProbe(enabled) {
         if (!enabled) {
             if (carEntity && typeof carEntity.setReflectionMap === 'function') {
@@ -472,6 +536,8 @@ export async function init() {
             cubeFaceCursor = 0;
             cubeReflectTimer = 1.0;
         }
+        mirrorHasRunOnce = false;
+        mirrorUpdateTimer = 1.0;
         if (key !== prevKey) {
             hud.showBanner(`ENVIRONMENT: ${preset.label.toUpperCase()}`, '#38bdf8', 1.8);
         }
@@ -556,6 +622,7 @@ export async function init() {
             carEntity.setQuality(activeSettings);
         }
         ensureCubeReflectionProbe(activeSettings.realtimeReflections);
+        ensureMirrorRenderTarget(resolveMirrorQuality(activeSettings));
         if (aiRacers && typeof aiRacers.setQuality === 'function') {
             aiRacers.setQuality(activeSettings);
         }
@@ -1520,9 +1587,65 @@ export async function init() {
                 planarSkippedStreak = 0;
                 if (env.renderPlanarReflection(camera)) {
                     planarHasRunOnce = true;
+                    heavyPassUsedThisFrame = true;
                 }
             } else {
                 planarSkippedStreak += 1;
+            }
+        }
+
+        // 7E. Real-Time Panoramic Car Mirror Pass (Interior Rear-View + Left/Right Wing Mirrors)
+        const mirrorMode = resolveMirrorQuality(activeSettings);
+        if (mirrorMode !== 'off' && mirrorRenderTarget && mirrorCamera && carEntity && carEntity.carChassis) {
+            mirrorUpdateTimer += rawDt;
+            const mirrorInterval = inCockpitView
+                ? (mirrorMode === 'ultra' ? 0.0 : 0.033)
+                : 0.25;
+            const mirrorDue = !mirrorHasRunOnce || mirrorUpdateTimer >= mirrorInterval;
+            const mirrorAllowNow = !heavyPassUsedThisFrame || !mirrorHasRunOnce || mirrorSkippedStreak >= 2 || mirrorMode === 'ultra';
+            if (mirrorDue) {
+                if (!mirrorAllowNow) {
+                    mirrorSkippedStreak += 1;
+                } else {
+                    mirrorSkippedStreak = 0;
+                    mirrorUpdateTimer = 0.0;
+                    mirrorHasRunOnce = true;
+
+                    carEntity.carChassis.updateMatrixWorld(true);
+                    _mirrorEyeWorld.copy(_mirrorEyeLocal).applyMatrix4(carEntity.carChassis.matrixWorld);
+                    _mirrorLookWorld.copy(_mirrorLookLocal).applyMatrix4(carEntity.carChassis.matrixWorld);
+                    carEntity.carChassis.getWorldQuaternion(_chassisWorldQuat);
+                    _mirrorUpWorld.set(0, 1, 0).applyQuaternion(_chassisWorldQuat).normalize();
+
+                    mirrorCamera.position.copy(_mirrorEyeWorld);
+                    mirrorCamera.up.copy(_mirrorUpWorld);
+                    mirrorCamera.lookAt(_mirrorLookWorld);
+                    mirrorCamera.updateMatrixWorld(true);
+
+                    const prevVis = carEntity.carRoot.visible;
+                    const prevAutoSh = renderer.shadowMap.autoUpdate;
+                    const prevRT = renderer.getRenderTarget();
+                    const prevXr = renderer.xr.enabled;
+                    const planarU = shaderSystem?.getUniforms?.()?.uPlanarReflActive;
+                    const prevPlanarActive = planarU ? planarU.value : 0.0;
+
+                    carEntity.carRoot.visible = false;
+                    renderer.shadowMap.autoUpdate = false;
+                    renderer.xr.enabled = false;
+                    if (planarU) planarU.value = 0.0;
+                    if (env && typeof env.setReflectionMicroCull === 'function') env.setReflectionMicroCull(true);
+
+                    renderer.setRenderTarget(mirrorRenderTarget);
+                    renderer.clear(true, true, false);
+                    renderer.render(scene, mirrorCamera);
+                    renderer.setRenderTarget(prevRT);
+
+                    renderer.xr.enabled = prevXr;
+                    if (env && typeof env.setReflectionMicroCull === 'function') env.setReflectionMicroCull(false);
+                    if (planarU) planarU.value = prevPlanarActive;
+                    renderer.shadowMap.autoUpdate = prevAutoSh;
+                    carEntity.carRoot.visible = prevVis;
+                }
             }
         }
 
